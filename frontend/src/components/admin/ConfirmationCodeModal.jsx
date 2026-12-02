@@ -41,7 +41,7 @@ const ConfirmationCodeModal = ({
   }, [isOpen, targetUser]);
 
   const handleRequestCode = async () => {
-    if (!targetUser) return;
+    if (!targetUser || requestingCode) return;
     setRequestingCode(true);
     setErrorMessage('');
     try {
@@ -63,6 +63,7 @@ const ConfirmationCodeModal = ({
 
   const handleConfirm = async (e) => {
     e.preventDefault();
+    if (submitting) return;
     if (!code || code.trim().length !== 6) {
       setErrorMessage('Please enter the 6-digit confirmation code.');
       return;

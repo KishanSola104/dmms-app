@@ -5,69 +5,170 @@ const { createTransporter } = require('../config/mailer');
 
 class EmailService {
   /**
+   * Check whether required SMTP email configuration is present
+   */
+  static isEmailConfigured() {
+    const sender = process.env.SMTP_EMAIL?.trim();
+    const pass = process.env.SMTP_PASSWORD?.replace(/\s/g, '');
+    return Boolean(sender && pass);
+  }
+
+  /**
+   * Classify email delivery errors into safe, user-friendly messages and HTTP status codes
+   */
+  static classifyEmailError(error) {
+    const code = String(error?.code || '').toUpperCase();
+    const responseCode = Number(error?.responseCode || 0);
+    const errorDetails = `${error?.message || ''} ${error?.response || ''}`;
+
+    // 1. Missing email configuration
+    if (
+      code === 'EMAIL_CONFIG_MISSING' ||
+      /SMTP_EMAIL|SMTP_PASSWORD|not configured|missing in environment/i.test(errorDetails)
+    ) {
+      return {
+        code: 'EMAIL_NOT_CONFIGURED',
+        statusCode: 503,
+        message: 'Email service is not configured. Please contact the system administrator to configure email settings before continuing.'
+      };
+    }
+
+    // 2. Email sending limit / quota reached
+    if (
+      (responseCode === 550 && /5\.4\.5|Daily user sending limit exceeded/i.test(errorDetails)) ||
+      /daily.*limit|sending limit|quota exceeded|rate limit|too many.*requests|4\.7\.0/i.test(errorDetails)
+    ) {
+      return {
+        code: 'EMAIL_DAILY_LIMIT_EXCEEDED',
+        statusCode: 429,
+        message: 'The email sending limit has been reached. Please try again later or contact the system administrator.'
+      };
+    }
+
+    // 3. Invalid email credentials / authentication failure
+    if (
+      code === 'EAUTH' ||
+      responseCode === 535 ||
+      responseCode === 534 ||
+      /invalid login|username and password not accepted|authentication failed|badcredentials|invalid credentials/i.test(errorDetails)
+    ) {
+      return {
+        code: 'EMAIL_AUTH_FAILED',
+        statusCode: 502,
+        message: 'Email authentication failed. Please contact the system administrator to verify the email configuration.'
+      };
+    }
+
+    // 4. Email delivery timeout
+    if (
+      code === 'ETIMEDOUT' ||
+      code === 'ESOCKET' && /timed?\s*out/i.test(errorDetails) ||
+      /timed?\s*out|timeout/i.test(errorDetails)
+    ) {
+      return {
+        code: 'EMAIL_TIMEOUT',
+        statusCode: 504,
+        message: 'The email request timed out. The operation was not completed. Please try again later.'
+      };
+    }
+
+    // 5. Internet or SMTP server unavailable
+    if (
+      ['ENOTFOUND', 'ECONNREFUSED', 'ECONNRESET', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'ECONNABORTED', 'ESOCKET'].includes(code) ||
+      responseCode === 421 ||
+      /getaddrinfo|connect ECONNREFUSED|network|server unavailable|connection closed/i.test(errorDetails)
+    ) {
+      return {
+        code: 'EMAIL_SERVER_UNAVAILABLE',
+        statusCode: 503,
+        message: 'Unable to send the email because the email server is currently unavailable. Please check the internet connection and try again.'
+      };
+    }
+
+    // 6. Recipient email error
+    if (
+      code === 'EENVELOPE' ||
+      [501, 550, 551, 552, 553].includes(responseCode) ||
+      /no recipients|invalid address|recipient|user unknown|mailbox unavailable|relay access denied/i.test(errorDetails)
+    ) {
+      return {
+        code: 'EMAIL_RECIPIENT_ERROR',
+        statusCode: 400,
+        message: 'Unable to deliver email to the specified recipient address. Please verify the email address and try again.'
+      };
+    }
+
+    // 7. Generic email service error
+    return {
+      code: 'EMAIL_SEND_FAILED',
+      statusCode: 502,
+      message: 'Unable to send the required email. The operation was not completed. Please try again later or contact the system administrator.'
+    };
+  }
+
+  /**
+   * Build an Error object from a failed sendMail result
+   */
+  static createEmailError(mailResult) {
+    const err = new Error(
+      mailResult?.message ||
+        'Unable to send the required email. The operation was not completed. Please try again later.'
+    );
+    err.statusCode = mailResult?.statusCode || 503;
+    err.code = mailResult?.code || 'EMAIL_SEND_FAILED';
+    return err;
+  }
+
+  /**
    * Send Email with HTML template
    */
-  
-static async sendMail({ to, subject, html }) {
+  static async sendMail({ to, subject, html }) {
     try {
-        const transporter = createTransporter();
+      if (!this.isEmailConfigured()) {
+        const configErr = new Error('SMTP_EMAIL or SMTP_PASSWORD is missing in environment variables.');
+        configErr.code = 'EMAIL_CONFIG_MISSING';
+        throw configErr;
+      }
 
-        const sender = process.env.SMTP_EMAIL;
+      if (!to || !String(to).trim()) {
+        const recipientErr = new Error('No recipients defined.');
+        recipientErr.code = 'EENVELOPE';
+        throw recipientErr;
+      }
 
-        if (!sender) {
-            throw new Error("SMTP_EMAIL is not configured.");
-        }
+      const transporter = createTransporter();
+      const sender = process.env.SMTP_EMAIL.trim();
 
-        const info = await transporter.sendMail({
-            from: `"DMMS Portal" <${sender}>`,
-            to,
-            subject,
-            html
-        });
+      const info = await transporter.sendMail({
+        from: `"DMMS Portal" <${sender}>`,
+        to,
+        subject,
+        html
+      });
 
-        console.log(
-            `[EmailService] Email sent successfully to: ${to} (MessageID: ${info.messageId})`
-        );
+      console.log(
+        `[EmailService] Email sent successfully to: ${to} (MessageID: ${info.messageId})`
+      );
 
-        return {
-            success: true,
-            messageId: info.messageId
-        };
-
+      return {
+        success: true,
+        messageId: info.messageId
+      };
     } catch (error) {
+      const classified = this.classifyEmailError(error);
+      console.error(
+        `[EmailService] Failed to send email to ${to} [${classified.code}]: ${error.message}`
+      );
 
-        const errorDetails = `${error.message || ""} ${error.response || ""}`;
-
-        // Gmail daily sending limit
-        const quotaExceeded =
-            Number(error.responseCode) === 550 &&
-              /5\.4\.5|Daily user sending limit exceeded/i.test(errorDetails);
-
-        if (quotaExceeded) {
-            console.error(
-                `[EmailService] Gmail daily sending limit exceeded. Email to ${to} was not sent.`
-            );
-
-            return {
-                success: false,
-                code: "EMAIL_DAILY_LIMIT_EXCEEDED",
-                retryable: false,
-                message: "Daily email sending limit exceeded. Try again after the quota resets."
-            };
-        }
-
-        console.error(
-            `[EmailService] Failed to send email to ${to}: ${error.message}`
-        );
-
-        return {
-            success: false,
-            code: "EMAIL_SEND_FAILED",
-            retryable: false,
-            message: "Unable to send email."
-        };
+      return {
+        success: false,
+        code: classified.code,
+        statusCode: classified.statusCode,
+        retryable: false,
+        message: classified.message
+      };
     }
-}
+  }
 
 
   /**

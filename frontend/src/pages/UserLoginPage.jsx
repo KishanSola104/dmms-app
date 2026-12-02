@@ -109,6 +109,7 @@ const UserLoginPage = () => {
 
   const handleForgotSubmit = async (e) => {
     e.preventDefault();
+    if (forgotLoading) return;
     setForgotError('');
     setForgotSuccess('');
 

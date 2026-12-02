@@ -284,116 +284,146 @@ class SchoolController {
       }
       const adminPasswordHash = await PasswordService.hashPassword(rawAdminPassword);
 
-      // 7. Save School
-      const newSchool = new SchoolInfo({
-        schoolId,
-        schoolCode,
+      // 7. Send Credential Emails BEFORE persisting database records
+      const cleanSchoolEmail = schoolEmail.toLowerCase().trim();
+      const cleanAdminEmail = adminEmail.toLowerCase().trim();
+
+      const schoolMailResult = await EmailService.sendSchoolCredentials({
+        schoolEmail: cleanSchoolEmail,
         schoolName: schoolName.trim(),
-        establishedYear: estYearNum,
-        email: schoolEmail.toLowerCase().trim(),
-        mobileNumber: schoolMobile.trim(),
-        address: address.trim(),
-        websiteUrl: websiteUrl ? websiteUrl.trim() : '',
-        passwordHash: schoolPasswordHash,
-        contactPersons: contactPersons.map(cp => ({
-          fullName: cp.fullName.trim(),
-          email: cp.email.toLowerCase().trim(),
-          mobileNumber: cp.mobileNumber.trim(),
-          designation: cp.designation.trim()
-        })),
-        termsAccepted: true,
-        termsAcceptedAt: new Date(),
-        status: 'ACTIVE'
+        schoolId,
+        schoolPassword: rawSchoolPassword
       });
 
-      const savedSchool = await newSchool.save();
-
-      // 8. Save Initial Administrator as Employee
-      const adminEmployee = new EmployeeInfo({
-        schoolRef: savedSchool._id,
-        schoolId: savedSchool.schoolId,
-        fullName: adminFullName.trim(),
-        email: adminEmail.toLowerCase().trim(),
-        mobileNumber: adminMobile.trim(),
-        designation: 'School Administrator',
-        joiningDate: new Date()
-      });
-      const savedAdminEmployee = await adminEmployee.save();
-
-      // 9. Fetch Admin Role
-      let adminRole = await RoleInfo.findOne({ roleCode: 'ADMIN' });
-      if (!adminRole) {
-        adminRole = await RoleInfo.create({
-          roleCode: 'ADMIN',
-          roleName: 'School Administrator',
-          description: 'Primary administrator for school setup, users, and credentials'
+      if (!schoolMailResult.success) {
+        return res.status(schoolMailResult.statusCode || 503).json({
+          success: false,
+          code: schoolMailResult.code,
+          message: schoolMailResult.message
         });
       }
 
-      // 10. Save User Account for Administrator
-      const adminUser = new UserInfo({
-        userId: adminId,
-        schoolRef: savedSchool._id,
-        schoolId: savedSchool.schoolId,
-        employeeRef: savedAdminEmployee._id,
-        roleRef: adminRole._id,
-        roleCode: 'ADMIN',
-        roleName: 'School Administrator',
-        email: adminEmail.toLowerCase().trim(),
-        passwordHash: adminPasswordHash,
-        isFirstLogin: true,
-        mustChangePassword: true,
-        status: 'ACTIVE'
-      });
-      await adminUser.save();
-
-      // 11. Create Initial Academic Year (e.g. Current Academic Year 2025-2026 / 2026-2027)
-      const yrStart = currentYear;
-      const yrEnd = currentYear + 1;
-      const defaultYearCode = `${yrStart}-${yrEnd}`;
-      await AcademicYearInfo.create({
-        schoolRef: savedSchool._id,
-        schoolId: savedSchool.schoolId,
-        yearCode: defaultYearCode,
-        yearName: `Academic Year ${defaultYearCode}`,
-        startDate: new Date(yrStart, 5, 1), // June 1st
-        endDate: new Date(yrEnd, 4, 31), // May 31st
-        isCurrent: true,
-        status: 'ACTIVE'
+      const adminMailResult = await EmailService.sendAdminCredentials({
+        adminEmail: cleanAdminEmail,
+        adminName: adminFullName.trim(),
+        schoolName: schoolName.trim(),
+        schoolId,
+        adminId,
+        adminPassword: rawAdminPassword
       });
 
-      // 12. Create Welcome Notification
-      await NotificationInfo.create({
-        schoolRef: savedSchool._id,
-        schoolId: savedSchool.schoolId,
-        targetRoleCode: 'ADMIN',
-        title: 'Welcome to DMMS!',
-        message: `Welcome to Digital Marksheet Management System for ${savedSchool.schoolName}. Please complete your profile and update your default credentials.`,
-        type: 'success'
-      });
+      if (!adminMailResult.success) {
+        return res.status(adminMailResult.statusCode || 503).json({
+          success: false,
+          code: adminMailResult.code,
+          message: adminMailResult.message
+        });
+      }
 
-      // 13. Send Credential Emails (sent sequentially for maximum SMTP delivery reliability)
-      let emailSuccess = false;
+      // 8. Persist School and Initial Records only after both emails succeed
+      let savedSchool = null;
+      let savedAdminEmployee = null;
+      let savedAdminUser = null;
+      let savedAcademicYear = null;
+      let savedNotification = null;
+
       try {
-        const schoolMailResult = await EmailService.sendSchoolCredentials({
-          schoolEmail: savedSchool.email,
-          schoolName: savedSchool.schoolName,
-          schoolId: savedSchool.schoolId,
-          schoolPassword: rawSchoolPassword
+        const newSchool = new SchoolInfo({
+          schoolId,
+          schoolCode,
+          schoolName: schoolName.trim(),
+          establishedYear: estYearNum,
+          email: cleanSchoolEmail,
+          mobileNumber: schoolMobile.trim(),
+          address: address.trim(),
+          websiteUrl: websiteUrl ? websiteUrl.trim() : '',
+          passwordHash: schoolPasswordHash,
+          contactPersons: contactPersons.map(cp => ({
+            fullName: cp.fullName.trim(),
+            email: cp.email.toLowerCase().trim(),
+            mobileNumber: cp.mobileNumber.trim(),
+            designation: cp.designation.trim()
+          })),
+          termsAccepted: true,
+          termsAcceptedAt: new Date(),
+          status: 'ACTIVE'
         });
 
-        const adminMailResult = await EmailService.sendAdminCredentials({
-          adminEmail: adminUser.email,
-          adminName: adminEmployee.fullName,
-          schoolName: savedSchool.schoolName,
+        savedSchool = await newSchool.save();
+
+        // 9. Save Initial Administrator as Employee
+        const adminEmployee = new EmployeeInfo({
+          schoolRef: savedSchool._id,
           schoolId: savedSchool.schoolId,
-          adminId: adminUser.userId,
-          adminPassword: rawAdminPassword
+          fullName: adminFullName.trim(),
+          email: cleanAdminEmail,
+          mobileNumber: adminMobile.trim(),
+          designation: 'School Administrator',
+          joiningDate: new Date()
+        });
+        savedAdminEmployee = await adminEmployee.save();
+
+        // 10. Fetch Admin Role
+        let adminRole = await RoleInfo.findOne({ roleCode: 'ADMIN' });
+        if (!adminRole) {
+          adminRole = await RoleInfo.create({
+            roleCode: 'ADMIN',
+            roleName: 'School Administrator',
+            description: 'Primary administrator for school setup, users, and credentials'
+          });
+        }
+
+        // 11. Save User Account for Administrator
+        const adminUser = new UserInfo({
+          userId: adminId,
+          schoolRef: savedSchool._id,
+          schoolId: savedSchool.schoolId,
+          employeeRef: savedAdminEmployee._id,
+          roleRef: adminRole._id,
+          roleCode: 'ADMIN',
+          roleName: 'School Administrator',
+          email: cleanAdminEmail,
+          passwordHash: adminPasswordHash,
+          isFirstLogin: true,
+          mustChangePassword: true,
+          status: 'ACTIVE'
+        });
+        savedAdminUser = await adminUser.save();
+
+        // 12. Create Initial Academic Year (e.g. Current Academic Year 2025-2026 / 2026-2027)
+        const yrStart = currentYear;
+        const yrEnd = currentYear + 1;
+        const defaultYearCode = `${yrStart}-${yrEnd}`;
+        savedAcademicYear = await AcademicYearInfo.create({
+          schoolRef: savedSchool._id,
+          schoolId: savedSchool.schoolId,
+          yearCode: defaultYearCode,
+          yearName: `Academic Year ${defaultYearCode}`,
+          startDate: new Date(yrStart, 5, 1), // June 1st
+          endDate: new Date(yrEnd, 4, 31), // May 31st
+          isCurrent: true,
+          status: 'ACTIVE'
         });
 
-        emailSuccess = schoolMailResult.success && adminMailResult.success;
-      } catch (mailErr) {
-        console.error('[Registration] Email sending error:', mailErr.message);
+        // 13. Create Welcome Notification
+        savedNotification = await NotificationInfo.create({
+          schoolRef: savedSchool._id,
+          schoolId: savedSchool.schoolId,
+          targetRoleCode: 'ADMIN',
+          title: 'Welcome to DMMS!',
+          message: `Welcome to Digital Marksheet Management System for ${savedSchool.schoolName}. Please complete your profile and update your default credentials.`,
+          type: 'success'
+        });
+      } catch (dbErr) {
+        // Compensating rollback if any DB write fails mid-way
+        await Promise.allSettled([
+          savedNotification ? NotificationInfo.deleteOne({ _id: savedNotification._id }) : Promise.resolve(),
+          savedAcademicYear ? AcademicYearInfo.deleteOne({ _id: savedAcademicYear._id }) : Promise.resolve(),
+          savedAdminUser ? UserInfo.deleteOne({ _id: savedAdminUser._id }) : Promise.resolve(),
+          savedAdminEmployee ? EmployeeInfo.deleteOne({ _id: savedAdminEmployee._id }) : Promise.resolve(),
+          savedSchool ? SchoolInfo.deleteOne({ _id: savedSchool._id }) : Promise.resolve()
+        ]);
+        throw dbErr;
       }
 
       return res.status(201).json({
@@ -402,8 +432,8 @@ class SchoolController {
         data: {
           schoolId: savedSchool.schoolId,
           schoolName: savedSchool.schoolName,
-          adminId: adminUser.userId,
-          emailDeliveryStatus: emailSuccess ? 'DELIVERED' : 'PENDING_OR_FAILED'
+          adminId: savedAdminUser.userId,
+          emailDeliveryStatus: 'DELIVERED'
         }
       });
     } catch (error) {
@@ -500,10 +530,6 @@ class SchoolController {
       const tempPassword = PasswordService.generateSecurePassword(10);
       const hash = await PasswordService.hashPassword(tempPassword);
 
-      school.passwordHash = hash;
-      school.mustChangePassword = true;
-      await school.save();
-
       const mailResult = await EmailService.sendSchoolResetPassword({
         schoolEmail: school.email,
         schoolName: school.schoolName,
@@ -511,10 +537,22 @@ class SchoolController {
         tempPassword
       });
 
+      if (!mailResult.success) {
+        return res.status(mailResult.statusCode || 503).json({
+          success: false,
+          code: mailResult.code,
+          message: mailResult.message
+        });
+      }
+
+      school.passwordHash = hash;
+      school.mustChangePassword = true;
+      await school.save();
+
       return res.json({
         success: true,
         message: 'A temporary password has been sent to the school\'s registered email address.',
-        emailDelivered: mailResult.success
+        emailDelivered: true
       });
     } catch (error) {
       next(error);

@@ -2,22 +2,36 @@
 const nodemailer = require('nodemailer');
 
 let transporter = null;
+let cachedConfigKey = null;
 
 const createTransporter = () => {
-    // Reuse existing transporter
-    if (transporter) {
-        return transporter;
-    }
-
     const user = process.env.SMTP_EMAIL?.trim();
     const pass = process.env.SMTP_PASSWORD?.replace(/\s/g, '');
     const host = process.env.SMTP_HOST || 'smtp.gmail.com';
+    const port = Number(process.env.SMTP_PORT || 587);
 
     if (!user || !pass) {
-        throw new Error(
+        transporter = null;
+        cachedConfigKey = null;
+        const err = new Error(
             'SMTP_EMAIL or SMTP_PASSWORD is missing in environment variables.'
         );
+        err.code = 'EMAIL_CONFIG_MISSING';
+        throw err;
     }
+
+    const configKey = `${host}:${port}:${user}:${pass}`;
+
+    // Reuse existing transporter only if configuration has not changed
+    if (transporter && cachedConfigKey === configKey) {
+        return transporter;
+    }
+
+    const timeoutOptions = {
+        connectionTimeout: 15000,
+        greetingTimeout: 15000,
+        socketTimeout: 20000
+    };
 
     // Gmail SMTP configuration
     if (
@@ -29,15 +43,15 @@ const createTransporter = () => {
             auth: {
                 user,
                 pass
-            }
+            },
+            ...timeoutOptions
         });
+        cachedConfigKey = configKey;
 
         return transporter;
     }
 
     // Other SMTP providers
-    const port = Number(process.env.SMTP_PORT || 587);
-
     transporter = nodemailer.createTransport({
         host,
         port,
@@ -45,8 +59,10 @@ const createTransporter = () => {
         auth: {
             user,
             pass
-        }
+        },
+        ...timeoutOptions
     });
+    cachedConfigKey = configKey;
 
     return transporter;
 };

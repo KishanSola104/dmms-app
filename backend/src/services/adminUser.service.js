@@ -168,7 +168,29 @@ class AdminUserService {
     // Enforce role limits
     await this.validateRoleLimit(schoolId, roleDoc.roleCode);
 
-    // Create Employee record
+    // Generate unique User ID
+    const userId = await UserIdService.generateUniqueUserId(fullName, schoolCode);
+
+    // Generate temporary password & hash
+    const rawPassword = PasswordService.generateSecurePassword(10);
+    const passwordHash = await PasswordService.hashPassword(rawPassword);
+
+    // Send credentials email BEFORE creating database records
+    const mailRes = await EmailService.sendUserCredentials({
+      userEmail: cleanEmail,
+      userName: fullName.trim(),
+      schoolName,
+      schoolId,
+      userId,
+      tempPassword: rawPassword,
+      roleName: roleDoc.roleName
+    });
+
+    if (!mailRes.success) {
+      throw EmailService.createEmailError(mailRes);
+    }
+
+    // Create Employee record only after email delivery succeeds
     const employee = new EmployeeInfo({
       schoolRef,
       schoolId,
@@ -180,45 +202,27 @@ class AdminUserService {
     });
     const savedEmployee = await employee.save();
 
-    // Generate unique User ID
-    const userId = await UserIdService.generateUniqueUserId(fullName, schoolCode);
-
-    // Generate temporary password & hash
-    const rawPassword = PasswordService.generateSecurePassword(10);
-    const passwordHash = await PasswordService.hashPassword(rawPassword);
-
     // Create User account
-    const user = new UserInfo({
-      userId,
-      schoolRef,
-      schoolId,
-      employeeRef: savedEmployee._id,
-      roleRef: roleDoc._id,
-      roleCode: roleDoc.roleCode,
-      roleName: roleDoc.roleName,
-      email: cleanEmail,
-      passwordHash,
-      isFirstLogin: true,
-      mustChangePassword: true,
-      status: 'ACTIVE'
-    });
-    const savedUser = await user.save();
-
-    // Send credentials email
-    let emailDelivered = false;
+    let savedUser;
     try {
-      const mailRes = await EmailService.sendUserCredentials({
-        userEmail: cleanEmail,
-        userName: fullName.trim(),
-        schoolName,
-        schoolId,
+      const user = new UserInfo({
         userId,
-        tempPassword: rawPassword,
-        roleName: roleDoc.roleName
+        schoolRef,
+        schoolId,
+        employeeRef: savedEmployee._id,
+        roleRef: roleDoc._id,
+        roleCode: roleDoc.roleCode,
+        roleName: roleDoc.roleName,
+        email: cleanEmail,
+        passwordHash,
+        isFirstLogin: true,
+        mustChangePassword: true,
+        status: 'ACTIVE'
       });
-      emailDelivered = mailRes.success;
-    } catch (err) {
-      console.error('[AdminUserService] Error sending credentials email:', err.message);
+      savedUser = await user.save();
+    } catch (dbErr) {
+      await EmployeeInfo.deleteOne({ _id: savedEmployee._id }).catch(() => {});
+      throw dbErr;
     }
 
     if (adminUser) {
@@ -246,7 +250,7 @@ class AdminUserService {
         roleCode: savedUser.roleCode,
         roleName: savedUser.roleName,
         status: savedUser.status,
-        emailDelivered
+        emailDelivered: true
       }
     };
   }
@@ -403,7 +407,21 @@ class AdminUserService {
     const rawCode = Math.floor(100000 + Math.random() * 900000).toString();
     const codeHash = await bcrypt.hash(rawCode, 10);
 
-    // Invalidate existing unused codes for this action/target
+    // Send email with confirmation code to Admin's registered email BEFORE storing OTP
+    const mailResult = await EmailService.sendAdminConfirmationOtp({
+      adminEmail: adminUser.email,
+      adminName: adminUser.fullName || adminUser.userId,
+      schoolName: school.schoolName,
+      action,
+      targetUserName: targetUser.employeeRef?.fullName || targetUser.userId,
+      code: rawCode
+    });
+
+    if (!mailResult.success) {
+      throw EmailService.createEmailError(mailResult);
+    }
+
+    // Invalidate existing unused codes for this action/target only after email succeeds
     await ConfirmationCode.deleteMany({
       adminUserId: adminUser.userId,
       schoolId: adminUser.schoolId,
@@ -422,20 +440,10 @@ class AdminUserService {
       attempts: 0
     });
 
-    // Send email with confirmation code to Admin's registered email
-    const mailResult = await EmailService.sendAdminConfirmationOtp({
-      adminEmail: adminUser.email,
-      adminName: adminUser.fullName || adminUser.userId,
-      schoolName: school.schoolName,
-      action,
-      targetUserName: targetUser.employeeRef?.fullName || targetUser.userId,
-      code: rawCode
-    });
-
     return {
       success: true,
       message: `A 6-digit confirmation code has been sent to your registered email (${adminUser.email}). It will expire in 10 minutes.`,
-      emailDelivered: mailResult.success
+      emailDelivered: true
     };
   }
 

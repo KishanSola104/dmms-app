@@ -37,8 +37,9 @@ api.interceptors.response.use(
   (error) => {
     const status = error.response?.status || null;
     const isNetworkError = !error.response;
+    const rawServerMessage = error.response?.data?.message;
     const isGatewayUnavailable = status === 502 || status === 503 || status === 504;
-    const isBackendUnavailable = isNetworkError || isGatewayUnavailable;
+    const isBackendUnavailable = isNetworkError || (isGatewayUnavailable && !rawServerMessage);
 
     if (isBackendUnavailable) {
       window.dispatchEvent(
@@ -48,13 +49,13 @@ api.interceptors.response.use(
       );
     }
 
-    const rawServerMessage = error.response?.data?.message;
     const message = isBackendUnavailable
       ? UNAVAILABLE_MESSAGE
       : rawServerMessage || 'Unable to complete the request. Please try again.';
 
     const formattedError = new Error(message);
     formattedError.status = status;
+    formattedError.code = error.response?.data?.code || null;
     formattedError.isNetworkError = isNetworkError;
     formattedError.isBackendUnavailable = isBackendUnavailable;
     return Promise.reject(formattedError);

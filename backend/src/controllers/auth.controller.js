@@ -210,11 +210,6 @@ class AuthController {
       const tempPassword = PasswordService.generateSecurePassword(10);
       const hash = await PasswordService.hashPassword(tempPassword);
 
-      user.passwordHash = hash;
-      user.mustChangePassword = true;
-      user.isFirstLogin = true;
-      await user.save();
-
       const mailResult = await EmailService.sendUserResetPassword({
         userEmail: user.email,
         userName: employee ? employee.fullName : user.userId,
@@ -222,10 +217,23 @@ class AuthController {
         tempPassword
       });
 
+      if (!mailResult.success) {
+        return res.status(mailResult.statusCode || 503).json({
+          success: false,
+          code: mailResult.code,
+          message: mailResult.message
+        });
+      }
+
+      user.passwordHash = hash;
+      user.mustChangePassword = true;
+      user.isFirstLogin = true;
+      await user.save();
+
       return res.json({
         success: true,
         message: 'A temporary password has been sent to your registered email address.',
-        emailDelivered: mailResult.success
+        emailDelivered: true
       });
     } catch (error) {
       next(error);

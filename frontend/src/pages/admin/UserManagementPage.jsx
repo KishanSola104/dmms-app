@@ -143,6 +143,7 @@ const UserManagementPage = () => {
   // Submit Create / Edit Form
   const handleSubmitUserForm = async (e) => {
     e.preventDefault();
+    if (formSubmitting) return;
     setFormSubmitting(true);
     setFormError('');
 

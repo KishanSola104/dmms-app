@@ -1493,11 +1493,11 @@ class TeacherResultService {
           doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#0f172a').text('Subject', left + 5, topY + 15, { width: acadWidths[0] - 10, align: 'left' });
 
           doc.rect(left + acadWidths[0], topY, examSpanW, topH).fillAndStroke('#e2e8f0', '#0f172a');
-          doc.text(result.examinationName, left + acadWidths[0] + 4, topY + 5, { width: examSpanW - 8, align: 'center', ellipsis: true });
+          doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#0f172a').text(result.examinationName, left + acadWidths[0] + 4, topY + 5, { width: examSpanW - 8, align: 'center', ellipsis: true });
 
           const gradeX = left + acadWidths[0] + examSpanW;
           doc.rect(gradeX, topY, gradeW, topH + subH).fillAndStroke('#e2e8f0', '#0f172a');
-          doc.text('Grade', gradeX + 3, topY + 15, { width: gradeW - 6, align: 'center' });
+          doc.font('Helvetica-Bold').fontSize(8.5).fillColor('#0f172a').text('Grade', gradeX + 3, topY + 15, { width: gradeW - 6, align: 'center' });
 
           // Tier 2 Subheaders for components + Total
           let sx = left + acadWidths[0];

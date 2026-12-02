@@ -364,6 +364,7 @@ const SchoolRegisterPage = () => {
 
   // Final Registration Submission
   const handleSubmitRegistration = async () => {
+    if (loading) return;
     setErrorMessage('');
     setFieldErrors({});
 
