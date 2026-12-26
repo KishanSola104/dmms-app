@@ -10,7 +10,7 @@ class EmailService {
   static isEmailConfigured() {
     const sender = process.env.SMTP_EMAIL?.trim();
     const pass = process.env.SMTP_PASSWORD?.replace(/\s/g, '');
-    return Boolean(sender && pass);
+    return Boolean(sender && (pass || process.env.BREVO_API_KEY?.trim()));
   }
 
   /**
@@ -156,7 +156,7 @@ class EmailService {
       };
     } catch (error) {
       const classified = this.classifyEmailError(error);
-      console.error(`[EmailService] Delivery failed [${classified.code}]`);
+      console.error(`[EmailService] Delivery failed [${classified.code}]`, error.message);
 
       return {
         success: false,
