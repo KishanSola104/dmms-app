@@ -45,8 +45,10 @@ const createBrevoTransporter = (apiKey, senderEmail) => {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
-            throw new Error(`Brevo ${res.status}: ${data.message || 'request failed'}`);
-        }
+    const reason = `Brevo ${res.status}: ${data.message || 'request failed'}`;
+    console.error(reason);
+    throw new Error(reason);
+}
         return data;
     };
 
