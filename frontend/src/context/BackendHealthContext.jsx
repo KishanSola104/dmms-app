@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
+const API_BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
 
 const BackendHealthContext = createContext();
 
@@ -42,7 +43,7 @@ export const BackendHealthProvider = ({ children }) => {
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 5000);
-      const response = await fetch('/api/health', {
+      const response = await fetch(`${API_BASE}/health`, {
         method: 'GET',
         cache: 'no-store',
         signal: controller.signal
