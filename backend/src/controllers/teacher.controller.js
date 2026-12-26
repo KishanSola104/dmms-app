@@ -338,6 +338,59 @@ class TeacherController {
     }
   }
 
+  // ==========================================
+  // STEP 3 — CLASS TEACHER: CLASS-LEVEL REVIEW & SUBMIT ALL SECTIONS
+  // ==========================================
+  static async getClassTeacherResultsContext(req, res, next) {
+    try {
+      const { academicYearId, type, examinationId, classId } = req.query;
+      const data = await TeacherResultService.getClassTeacherResultsContext({
+        user: req.user,
+        academicYearId,
+        type: type || 'FINAL',
+        examinationId,
+        classId
+      });
+      return res.json({ success: true, ...data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async submitClassResultsToHeadTeacher(req, res, next) {
+    try {
+      const { academicYearId, type, examinationId, classId } = req.body;
+      const data = await TeacherResultService.submitClassResultsToHeadTeacher({
+        user: req.user,
+        academicYearId,
+        type: type || 'FINAL',
+        examinationId,
+        classId
+      });
+      return res.json(data);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  static async returnSectionFromClassTeacher(req, res, next) {
+    try {
+      const { academicYearId, type, examinationId, classId, sectionId, reason } = req.body;
+      const data = await TeacherResultService.returnSectionFromClassTeacher({
+        user: req.user,
+        academicYearId,
+        type: type || 'FINAL',
+        examinationId,
+        classId,
+        sectionId,
+        reason
+      });
+      return res.json(data);
+    } catch (error) {
+      next(error);
+    }
+  }
+
   static async downloadFinalResultPdf(req, res, next) {
     try {
       const { buffer, fileName } = await TeacherResultService.generateFinalResultPdf({

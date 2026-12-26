@@ -94,7 +94,7 @@ class EmailService {
       return {
         code: 'EMAIL_RECIPIENT_ERROR',
         statusCode: 400,
-        message: 'Unable to deliver email to the specified recipient address. Please verify the email address and try again.'
+        message: "We couldn't send the email to this address. Check the spelling and try again."
       };
     }
 
@@ -102,7 +102,7 @@ class EmailService {
     return {
       code: 'EMAIL_SEND_FAILED',
       statusCode: 502,
-      message: 'Unable to send the required email. The operation was not completed. Please try again later or contact the system administrator.'
+      message: "We couldn't send the email right now. Please check the address and try again later."
     };
   }
 
@@ -146,9 +146,9 @@ class EmailService {
         html
       });
 
-      console.log(
-        `[EmailService] Email sent successfully to: ${to} (MessageID: ${info.messageId})`
-      );
+      if (process.env.NODE_ENV !== 'production') {
+        console.log(`[EmailService] Sent mail (MessageID: ${info.messageId})`);
+      }
 
       return {
         success: true,
@@ -156,15 +156,13 @@ class EmailService {
       };
     } catch (error) {
       const classified = this.classifyEmailError(error);
-      console.error(
-        `[EmailService] Failed to send email to ${to} [${classified.code}]: ${error.message}`
-      );
+      console.error(`[EmailService] Delivery failed [${classified.code}]`);
 
       return {
         success: false,
         code: classified.code,
         statusCode: classified.statusCode,
-        retryable: false,
+        retryable: true,
         message: classified.message
       };
     }
@@ -414,29 +412,139 @@ class EmailService {
   }
 
   /**
-   * Send Admin Confirmation Code (OTP) for Sensitive Actions (Module 2)
+   * Send Email Ownership Verification 6-digit Code
    */
-  static async sendAdminConfirmationOtp({ adminEmail, adminName, schoolName, action, targetUserName, code }) {
-    const isDelete = action === 'DELETE_USER';
-    const actionTitle = isDelete ? 'User Account Deletion' : 'User Account Deactivation';
-    const actionColor = isDelete ? '#dc2626' : '#ea580c';
+  static async sendEmailVerificationCode({ to, recipientName = 'User', purposeLabel = 'Email Verification', code }) {
+    const html = `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
+        <div style="background-color: #1e3a8a; padding: 24px; text-align: center; color: white;">
+          <h1 style="margin: 0; font-size: 22px;">Verify Your Email Address</h1>
+          <p style="margin: 8px 0 0; opacity: 0.9; font-size: 14px;">${purposeLabel}</p>
+        </div>
+        <div style="padding: 24px; color: #334155; line-height: 1.6;">
+          <p>Hello <strong>${recipientName}</strong>,</p>
+          <p>Please use the 6-digit verification code below to confirm this email address on the DMMS platform:</p>
+          <div style="background-color: #eff6ff; border: 1px solid #bfdbfe; padding: 20px; margin: 20px 0; border-radius: 8px; text-align: center;">
+            <p style="margin: 0 0 8px; font-size: 12px; color: #1e40af; font-weight: bold; text-transform: uppercase; letter-spacing: 1px;">Verification Code</p>
+            <div style="font-family: monospace; font-size: 32px; font-weight: bold; color: #1e3a8a; letter-spacing: 6px;">${code}</div>
+            <p style="margin: 8px 0 0; font-size: 12px; color: #475569;">Valid for 10 minutes. Single use only.</p>
+          </div>
+          <p style="font-size: 13px; color: #64748b;">If you did not request this verification, you can safely ignore this email.</p>
+        </div>
+        <div style="background-color: #f1f5f9; padding: 14px; text-align: center; font-size: 12px; color: #64748b;">
+          &copy; Digital Marksheet Management System | Shreeji IT Solutions PVT. LTD.
+        </div>
+      </div>
+    `;
+
+    return await this.sendMail({
+      to,
+      subject: `[DMMS] ${purposeLabel} Code`,
+      html
+    });
+  }
+
+  /**
+   * Send School Password Changed Notification Email (contains new password — NEVER log it!)
+   */
+  static async sendSchoolPasswordChangedEmail({ to, recipientName = 'Staff Member', schoolName, schoolId, newPassword }) {
+    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+    const loginUrl = `${frontendUrl}/school-login`;
 
     const html = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
-        <div style="background-color: ${actionColor}; padding: 24px; text-align: center; color: white;">
+        <div style="background-color: #3730a3; padding: 24px; text-align: center; color: white;">
+          <h1 style="margin: 0; font-size: 22px;">School Password Updated</h1>
+          <p style="margin: 8px 0 0; opacity: 0.9; font-size: 14px;">${schoolName} (${schoolId})</p>
+        </div>
+        <div style="padding: 24px; color: #334155; line-height: 1.6;">
+          <p>Dear <strong>${recipientName}</strong>,</p>
+          <p>The institutional <strong>School Password</strong> for <strong>${schoolName}</strong> has been updated by the School Administrator.</p>
+          <div style="background-color: #eef2ff; border-left: 4px solid #4338ca; padding: 16px; margin: 20px 0; border-radius: 4px;">
+            <p style="margin: 4px 0;"><strong>School ID:</strong> <span style="font-family: monospace; font-weight: bold;">${schoolId}</span></p>
+            <p style="margin: 4px 0;"><strong>New School Password:</strong> <span style="font-family: monospace; font-size: 16px; font-weight: bold; color: #312e81;">${newPassword}</span></p>
+          </div>
+          <p>Please use this new School Password on the School Login page going forward.</p>
+          <div style="text-align: center; margin: 24px 0;">
+            <a href="${loginUrl}" style="background-color: #4338ca; color: white; padding: 10px 22px; text-decoration: none; border-radius: 6px; font-weight: bold; display: inline-block;">Go to School Login</a>
+          </div>
+          <p style="font-size: 12px; color: #64748b;">Security Notice: Do not share this password outside authorized school staff.</p>
+        </div>
+        <div style="background-color: #f1f5f9; padding: 14px; text-align: center; font-size: 12px; color: #64748b;">
+          &copy; Digital Marksheet Management System | Shreeji IT Solutions PVT. LTD.
+        </div>
+      </div>
+    `;
+
+    return await this.sendMail({
+      to,
+      subject: `[DMMS] School Password Updated - ${schoolName} (${schoolId})`,
+      html
+    });
+  }
+
+  /**
+   * Send generic informational notice email
+   */
+  static async sendInfoNoticeEmail({ to, subject, title, bodyHtml, headerColor = '#1e3a8a' }) {
+    const html = `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
+        <div style="background-color: ${headerColor}; padding: 20px 24px; text-align: center; color: white;">
+          <h1 style="margin: 0; font-size: 20px;">${title}</h1>
+        </div>
+        <div style="padding: 24px; color: #334155; line-height: 1.6; font-size: 14px;">
+          ${bodyHtml}
+        </div>
+        <div style="background-color: #f1f5f9; padding: 14px; text-align: center; font-size: 12px; color: #64748b;">
+          &copy; Digital Marksheet Management System | Shreeji IT Solutions PVT. LTD.
+        </div>
+      </div>
+    `;
+
+    return await this.sendMail({ to, subject, html });
+  }
+
+  /**
+   * Send Admin Confirmation Code (OTP) for Sensitive Actions (Sections 4 & 8)
+   */
+  static async sendAdminConfirmationOtp({ adminEmail, adminName, schoolName, action, targetUserName, targetLabel, code }) {
+    const actionMeta = {
+      DELETE_USER: { title: 'User Account Deletion', desc: 'permanently DELETE user account', color: '#dc2626' },
+      DEACTIVATE_USER: { title: 'User Account Deactivation', desc: 'DEACTIVATE user account', color: '#ea580c' },
+      EDIT_USER: { title: 'User Account Update', desc: 'EDIT user account details for', color: '#2563eb' },
+      CLASS_TEACHER_ASSIGN: { title: 'Class Teacher Allocation', desc: 'ASSIGN a Class Teacher to', color: '#2563eb' },
+      CLASS_TEACHER_CHANGE: { title: 'Class Teacher Reallocation', desc: 'CHANGE the Class Teacher for', color: '#d97706' },
+      CLASS_TEACHER_REMOVE: { title: 'Class Teacher Removal', desc: 'REMOVE the Class Teacher from', color: '#ea580c' },
+      DEACTIVATE_CLASS: { title: 'Class Deactivation', desc: 'DEACTIVATE class', color: '#ea580c' },
+      SECTION_TEACHER_ASSIGN: { title: 'Section Teacher Allocation', desc: 'ASSIGN a Section Teacher to', color: '#2563eb' },
+      SECTION_TEACHER_CHANGE: { title: 'Section Teacher Reallocation', desc: 'CHANGE the Section Teacher for', color: '#d97706' },
+      SECTION_TEACHER_REMOVE: { title: 'Section Teacher Removal', desc: 'REMOVE the Section Teacher from', color: '#ea580c' },
+      DEACTIVATE_SECTION: { title: 'Section Deactivation', desc: 'DEACTIVATE section', color: '#ea580c' },
+      EDIT_SUBJECT: { title: 'Subject Update', desc: 'EDIT subject', color: '#2563eb' },
+      DEACTIVATE_SUBJECT: { title: 'Subject Deactivation', desc: 'DEACTIVATE subject', color: '#ea580c' },
+      DELETE_GRADE: { title: 'Grade Band Deletion', desc: 'DELETE grade configuration', color: '#dc2626' },
+      REOPEN_MARKSHEET: { title: 'Reopen Published Marksheet', desc: 'REOPEN published marksheet for', color: '#dc2626' }
+    };
+
+    const meta = actionMeta[action] || { title: 'Protected Admin Action', desc: 'perform the protected action on', color: '#ea580c' };
+    const subjectLabel = targetLabel || targetUserName || 'selected record';
+
+    const html = `
+      <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
+        <div style="background-color: ${meta.color}; padding: 24px; text-align: center; color: white;">
           <h1 style="margin: 0; font-size: 22px;">Security Confirmation Required</h1>
-          <p style="margin: 8px 0 0; opacity: 0.9; font-size: 14px;">${actionTitle} Request</p>
+          <p style="margin: 8px 0 0; opacity: 0.9; font-size: 14px;">${meta.title}</p>
         </div>
         <div style="padding: 24px; color: #334155; line-height: 1.6;">
           <p>Dear Administrator <strong>${adminName}</strong>,</p>
-          <p>You have initiated an administrative action to <strong>${isDelete ? 'permanently DELETE' : 'DEACTIVATE'}</strong> the user account for <strong>${targetUserName}</strong> in <strong>${schoolName}</strong>.</p>
+          <p>You have initiated a protected action to <strong>${meta.desc}</strong> <strong>${subjectLabel}</strong> in <strong>${schoolName}</strong>.</p>
           
           <div style="background-color: #fef2f2; border: 1px solid #fecaca; padding: 20px; margin: 20px 0; border-radius: 8px; text-align: center;">
             <p style="margin: 0 0 8px; font-size: 13px; color: #991b1b; font-weight: bold; text-transform: uppercase; letter-spacing: 1px;">Your One-Time Confirmation Code</p>
-            <div style="font-family: monospace; font-size: 32px; font-weight: bold; color: ${actionColor}; letter-spacing: 6px;">
+            <div style="font-family: monospace; font-size: 32px; font-weight: bold; color: ${meta.color}; letter-spacing: 6px;">
               ${code}
             </div>
-            <p style="margin: 8px 0 0; font-size: 12px; color: #7f1d1d;">This code is valid for 10 minutes and can only be used once.</p>
+            <p style="margin: 8px 0 0; font-size: 12px; color: #7f1d1d;">This code is valid for 10 minutes, can only be used once, and allows up to 5 attempts.</p>
           </div>
 
           <p style="font-size: 13px; color: #64748b;">
@@ -451,7 +559,7 @@ class EmailService {
 
     return await this.sendMail({
       to: adminEmail,
-      subject: `[DMMS Security Code] ${actionTitle} Confirmation (${code})`,
+      subject: `[DMMS Security Code] ${meta.title} Confirmation`,
       html
     });
   }

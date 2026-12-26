@@ -8,6 +8,11 @@ const ExaminationResultInfo = require('../models/examinationResultInfo.model');
 const FinalAcademicResultInfo = require('../models/finalAcademicResultInfo.model');
 const TeacherService = require('./teacher.service');
 const TeacherMarksService = require('./teacherMarks.service');
+const {
+  getWorkflowStatusLabel,
+  buildWorkflowEvent,
+  getEffectiveWorkflowHistory
+} = require('../utils/marksheetWorkflow');
 
 class HeadTeacherResultService {
   /**
@@ -93,11 +98,26 @@ class HeadTeacherResultService {
       query.classRef = classId;
     }
     if (status && status !== 'ALL') {
-      query.status = status;
+      if (status === 'SUBMITTED_TO_ADMIN') {
+        query.status = { $in: ['SUBMITTED_TO_ADMIN', 'APPROVED'] };
+      } else {
+        query.status = status;
+      }
     } else {
-      // Show submitted, under review, returned, approved, published (and optionally generated)
       query.status = {
-        $in: ['GENERATED', 'SUBMITTED_TO_HEAD_TEACHER', 'UNDER_REVIEW', 'RETURNED', 'APPROVED', 'PUBLISHED']
+        $in: [
+          'GENERATED',
+          'RETURNED_TO_SECTION_TEACHER',
+          'SUBMITTED_TO_CLASS_TEACHER',
+          'RETURNED_TO_CLASS_TEACHER',
+          'SUBMITTED_TO_HEAD_TEACHER',
+          'UNDER_REVIEW',
+          'RETURNED_TO_HEAD_TEACHER',
+          'SUBMITTED_TO_ADMIN',
+          'RETURNED',
+          'APPROVED',
+          'PUBLISHED'
+        ]
       };
     }
 
@@ -136,7 +156,10 @@ class HeadTeacherResultService {
       if (!batchMap.has(key)) {
         const sec = secMap.get(d.sectionRef.toString());
         const cls = clsMap.get(d.classRef.toString());
-        const ctEmpId = (sec?.sectionTeacherRef || cls?.classTeacherRef || '').toString();
+        const secEmpId = sec?.sectionTeacherRef?.toString() || '';
+        const clsEmpId = cls?.classTeacherRef?.toString() || '';
+        const secTeacherName = empMap.get(secEmpId) || sec?.sectionTeacherName || empMap.get(clsEmpId) || 'Assigned Section Teacher';
+        const clsTeacherName = empMap.get(clsEmpId) || cls?.classTeacherName || 'Assigned Class Teacher';
 
         batchMap.set(key, {
           batchKey: key,
@@ -150,17 +173,22 @@ class HeadTeacherResultService {
           className: d.className,
           sectionId: d.sectionRef,
           sectionName: d.sectionName,
-          classTeacherName: empMap.get(ctEmpId) || sec?.sectionTeacherName || cls?.classTeacherName || 'Assigned Class Teacher',
+          sectionTeacherName: secTeacherName,
+          classTeacherName: clsTeacherName,
           studentCount: 0,
           passCount: 0,
           pctSum: 0,
           statuses: new Set(),
           submittedAt: d.submittedAt || null,
           reviewedAt: d.reviewedAt || null,
+          forwardedAt: d.forwardedAt || d.approvedAt || null,
           approvedAt: d.approvedAt || null,
           publishedAt: d.publishedAt || null,
           returnedAt: d.returnedAt || null,
-          returnReason: d.returnReason || ''
+          returnReason: d.returnReason || '',
+          reopenReason: d.reopenReason || '',
+          reopenCount: d.reopenCount || 0,
+          workflowHistory: getEffectiveWorkflowHistory(d)
         });
       }
 
@@ -172,15 +200,56 @@ class HeadTeacherResultService {
       if (d.submittedAt && (!b.submittedAt || new Date(d.submittedAt) > new Date(b.submittedAt))) {
         b.submittedAt = d.submittedAt;
       }
+      if ((d.forwardedAt || d.approvedAt) && (!b.forwardedAt || new Date(d.forwardedAt || d.approvedAt) > new Date(b.forwardedAt))) {
+        b.forwardedAt = d.forwardedAt || d.approvedAt;
+      }
       if (d.publishedAt && (!b.publishedAt || new Date(d.publishedAt) > new Date(b.publishedAt))) {
         b.publishedAt = d.publishedAt;
       }
       if (d.returnReason && !b.returnReason) {
         b.returnReason = d.returnReason;
       }
+      if ((d.workflowHistory || []).length > (b.workflowHistory || []).length) {
+        b.workflowHistory = d.workflowHistory;
+      }
     }
 
-    const priorityOrder = ['PUBLISHED', 'APPROVED', 'RETURNED', 'UNDER_REVIEW', 'SUBMITTED_TO_HEAD_TEACHER', 'GENERATED'];
+    const priorityOrder = [
+      'PUBLISHED',
+      'SUBMITTED_TO_ADMIN',
+      'APPROVED',
+      'RETURNED_TO_HEAD_TEACHER',
+      'UNDER_REVIEW',
+      'SUBMITTED_TO_HEAD_TEACHER',
+      'RETURNED_TO_CLASS_TEACHER',
+      'SUBMITTED_TO_CLASS_TEACHER',
+      'RETURNED_TO_SECTION_TEACHER',
+      'RETURNED',
+      'GENERATED'
+    ];
+    const getPendingWithLabel = (st, b) => {
+      switch (st) {
+        case 'GENERATED':
+        case 'RETURNED_TO_SECTION_TEACHER':
+        case 'RETURNED':
+          return `Section Teacher: ${b.sectionTeacherName}`;
+        case 'SUBMITTED_TO_CLASS_TEACHER':
+        case 'RETURNED_TO_CLASS_TEACHER':
+          return `Class Teacher: ${b.classTeacherName}`;
+        case 'SUBMITTED_TO_HEAD_TEACHER':
+        case 'UNDER_REVIEW':
+        case 'RETURNED_TO_HEAD_TEACHER':
+          return 'Head Teacher';
+        case 'SUBMITTED_TO_ADMIN':
+        case 'APPROVED':
+          return 'School Administrator';
+        case 'PUBLISHED':
+          return 'Published (Office Staff read-only)';
+        default:
+          return '';
+      }
+    };
+
     const batches = Array.from(batchMap.values()).map(b => {
       const statusList = Array.from(b.statuses);
       const batchStatus =
@@ -189,6 +258,8 @@ class HeadTeacherResultService {
         ...b,
         statuses: statusList,
         batchStatus,
+        statusLabel: getWorkflowStatusLabel(batchStatus),
+        pendingWith: getPendingWithLabel(batchStatus, b),
         averagePercentage: b.studentCount > 0 ? Math.round((b.pctSum / b.studentCount) * 100) / 100 : 0
       };
     });
@@ -243,21 +314,34 @@ class HeadTeacherResultService {
       .sort({ rollNumber: 1, studentName: 1 })
       .lean();
 
+    const workflowHistory = results.length > 0 ? getEffectiveWorkflowHistory(results[0]) : [];
+
     return {
       type: normType,
       academicYear: selectedYear,
+      workflowHistory,
       results
     };
   }
 
   /**
-   * 3. Mark Submitted Results as Under Review
+   * 3. Mark Submitted Results as Under Review (HEAD_TEACHER ONLY)
    */
   static async markUnderReview({ user, type = 'FINAL', academicYearId, examinationId, classId, sectionId }) {
+    if (user.roleCode !== 'HEAD_TEACHER') {
+      const err = new Error('Access denied. Step 4 review actions can only be performed by the Head Teacher.');
+      err.statusCode = 403;
+      throw err;
+    }
+
     const schoolId = user.schoolId.toUpperCase();
     const schoolRef = user.schoolRef;
     const { selectedYear } = await TeacherService.resolveAcademicYear(schoolId, academicYearId);
-    if (!selectedYear) throw new Error('Academic year not found.');
+    if (!selectedYear) {
+      const err = new Error('Academic year not found.');
+      err.statusCode = 404;
+      throw err;
+    }
 
     const normType = (type || 'FINAL').toUpperCase();
     const Model = this.getModelByType(normType);
@@ -267,22 +351,36 @@ class HeadTeacherResultService {
       academicYearRef: selectedYear._id,
       classRef: classId,
       sectionRef: sectionId,
-      status: 'SUBMITTED_TO_HEAD_TEACHER'
+      status: { $in: ['SUBMITTED_TO_HEAD_TEACHER', 'RETURNED_TO_HEAD_TEACHER'] }
     };
     if (normType === 'EXAMINATION') {
       filter.examinationRef = examinationId;
     }
 
+    const now = new Date();
+    const reviewEvent = buildWorkflowEvent({
+      step: 4,
+      action: 'UNDER_REVIEW',
+      fromStatus: 'SUBMITTED_TO_HEAD_TEACHER',
+      toStatus: 'UNDER_REVIEW',
+      user,
+      assignmentRole: 'Head Teacher',
+      at: now
+    });
+
     const updated = await Model.updateMany(filter, {
       $set: {
         status: 'UNDER_REVIEW',
         reviewedByUserRef: user._id,
-        reviewedAt: new Date()
+        reviewedAt: now
+      },
+      $push: {
+        workflowHistory: reviewEvent
       }
     });
 
     if (updated.modifiedCount === 0) {
-      const err = new Error('No submitted results found to mark as Under Review.');
+      const err = new Error('No submitted results at Head Teacher stage found to mark as Under Review.');
       err.statusCode = 400;
       throw err;
     }
@@ -295,25 +393,35 @@ class HeadTeacherResultService {
       classRef: classId,
       sectionRef: sectionId,
       action: normType === 'EXAMINATION' ? 'EXAM_RESULT_UNDER_REVIEW' : 'FINAL_RESULT_UNDER_REVIEW',
-      details: `Head Teacher opened ${normType} results for review (${updated.modifiedCount} students).`,
+      details: `Head Teacher opened ${normType} marksheet for review (${updated.modifiedCount} students).`,
       user
     });
 
     return {
       success: true,
       modifiedCount: updated.modifiedCount,
-      message: `Marked ${updated.modifiedCount} result(s) as Under Review.`
+      message: `Marked ${updated.modifiedCount} marksheet record(s) as Under Review.`
     };
   }
 
   /**
-   * 4. Verify and Approve Submitted / Under-Review Results
+   * 4. Verify & Forward Results to Admin (Step 4 -> Step 5, HEAD_TEACHER ONLY)
    */
   static async approveResults({ user, type = 'FINAL', academicYearId, examinationId, classId, sectionId }) {
+    if (user.roleCode !== 'HEAD_TEACHER') {
+      const err = new Error('Access denied. Only the Head Teacher can verify and forward results to Admin (Step 4).');
+      err.statusCode = 403;
+      throw err;
+    }
+
     const schoolId = user.schoolId.toUpperCase();
     const schoolRef = user.schoolRef;
     const { selectedYear } = await TeacherService.resolveAcademicYear(schoolId, academicYearId);
-    if (!selectedYear) throw new Error('Academic year not found.');
+    if (!selectedYear) {
+      const err = new Error('Academic year not found.');
+      err.statusCode = 404;
+      throw err;
+    }
 
     const normType = (type || 'FINAL').toUpperCase();
     const Model = this.getModelByType(normType);
@@ -334,31 +442,43 @@ class HeadTeacherResultService {
     }
 
     if (existing.every(r => r.status === 'PUBLISHED')) {
-      const err = new Error('These results are already published.');
+      const err = new Error('These marksheets are already published.');
       err.statusCode = 400;
       throw err;
     }
 
     const reviewable = existing.filter(r =>
-      ['SUBMITTED_TO_HEAD_TEACHER', 'UNDER_REVIEW'].includes(r.status)
+      ['SUBMITTED_TO_HEAD_TEACHER', 'UNDER_REVIEW', 'RETURNED_TO_HEAD_TEACHER'].includes(r.status)
     );
     if (reviewable.length === 0) {
       const err = new Error(
-        'Results must be submitted by the Class Teacher before Head Teacher approval.'
+        `Results must be submitted by the Class Teacher before Head Teacher verification (current status: ${getWorkflowStatusLabel(existing[0]?.status)}).`
       );
       err.statusCode = 400;
       throw err;
     }
 
     const now = new Date();
+    const forwardEvent = buildWorkflowEvent({
+      step: 4,
+      action: 'SUBMITTED_TO_ADMIN',
+      fromStatus: reviewable[0].status,
+      toStatus: 'SUBMITTED_TO_ADMIN',
+      user,
+      assignmentRole: 'Head Teacher',
+      at: now
+    });
+
     const upd = await Model.updateMany(
       {
         ...baseFilter,
-        status: { $in: ['SUBMITTED_TO_HEAD_TEACHER', 'UNDER_REVIEW'] }
+        status: { $in: ['SUBMITTED_TO_HEAD_TEACHER', 'UNDER_REVIEW', 'RETURNED_TO_HEAD_TEACHER'] }
       },
       {
         $set: {
-          status: 'APPROVED',
+          status: 'SUBMITTED_TO_ADMIN',
+          forwardedByUserRef: user._id,
+          forwardedAt: now,
           approvedByUserRef: user._id,
           approvedAt: now,
           reviewedByUserRef: user._id,
@@ -366,28 +486,33 @@ class HeadTeacherResultService {
           returnReason: '',
           returnedByUserRef: null,
           returnedAt: null
+        },
+        $push: {
+          workflowHistory: forwardEvent
         }
       }
     );
 
-    const [sec, ctUsers] = await Promise.all([
+    const [sec, adminUsers] = await Promise.all([
       SectionInfo.findById(sectionId).lean(),
-      TeacherMarksService.findClassTeacherUsers(schoolId, classId, sectionId)
+      UserInfo.find({ schoolId, roleCode: 'ADMIN', status: 'ACTIVE' }).lean()
     ]);
 
     const scopeLabel =
       normType === 'EXAMINATION'
         ? `${existing[0].examinationName} (${sec?.className || ''} - ${sec?.sectionName || ''})`
-        : `Final Academic Result (${sec?.className || ''} - ${sec?.sectionName || ''})`;
+        : `Final Academic Marksheet (${sec?.className || ''} - ${sec?.sectionName || ''})`;
 
-    for (const ct of ctUsers) {
+    const htName = user.employeeRef?.fullName || user.fullName || user.userId;
+
+    for (const adm of adminUsers) {
       await TeacherMarksService.notifyUser({
         schoolRef,
         schoolId,
-        targetUser: ct,
-        title: `${normType === 'EXAMINATION' ? 'Examination' : 'Final'} Results Approved`,
-        message: `Head Teacher approved ${scopeLabel}. Ready for official publication.`,
-        type: 'success'
+        targetUser: adm,
+        title: `${normType === 'EXAMINATION' ? 'Examination' : 'Final'} Marksheet Submitted to Admin`,
+        message: `${htName} (Head Teacher) verified and forwarded ${scopeLabel} (${upd.modifiedCount} students). Next step: Admin publishing.`,
+        type: 'info'
       });
     }
 
@@ -398,20 +523,22 @@ class HeadTeacherResultService {
       examinationRef: normType === 'EXAMINATION' ? examinationId : null,
       classRef: classId,
       sectionRef: sectionId,
-      action: normType === 'EXAMINATION' ? 'EXAM_RESULT_APPROVED' : 'FINAL_RESULT_APPROVED',
-      details: `Head Teacher approved ${scopeLabel} (${upd.modifiedCount} students).`,
+      action: normType === 'EXAMINATION' ? 'EXAM_RESULT_SUBMITTED_TO_ADMIN' : 'FINAL_RESULT_SUBMITTED_TO_ADMIN',
+      details: `Head Teacher verified and forwarded ${scopeLabel} (${upd.modifiedCount} students) to Admin.`,
       user
     });
 
     return {
       success: true,
+      forwardedCount: upd.modifiedCount,
       approvedCount: upd.modifiedCount,
-      message: `${scopeLabel} verified and approved successfully.`
+      status: 'SUBMITTED_TO_ADMIN',
+      message: `${scopeLabel} verified by Head Teacher and forwarded to School Administrator for publishing.`
     };
   }
 
   /**
-   * 5. Return Submitted / Under-Review Results to Class Teacher with Mandatory Reason
+   * 5. Send Back 1 Level to Class Teacher with Mandatory Reason (HEAD_TEACHER ONLY)
    */
   static async returnResults({
     user,
@@ -422,8 +549,14 @@ class HeadTeacherResultService {
     sectionId,
     reason
   }) {
+    if (user.roleCode !== 'HEAD_TEACHER') {
+      const err = new Error('Access denied. Only the Head Teacher can send results back from Step 4.');
+      err.statusCode = 403;
+      throw err;
+    }
+
     if (!reason || typeof reason !== 'string' || !reason.trim()) {
-      const err = new Error('A correction reason is mandatory when returning results to the Class Teacher.');
+      const err = new Error('A mandatory correction reason is required when sending marksheets back to the Class Teacher.');
       err.statusCode = 400;
       throw err;
     }
@@ -431,7 +564,11 @@ class HeadTeacherResultService {
     const schoolId = user.schoolId.toUpperCase();
     const schoolRef = user.schoolRef;
     const { selectedYear } = await TeacherService.resolveAcademicYear(schoolId, academicYearId);
-    if (!selectedYear) throw new Error('Academic year not found.');
+    if (!selectedYear) {
+      const err = new Error('Academic year not found.');
+      err.statusCode = 404;
+      throw err;
+    }
 
     const normType = (type || 'FINAL').toUpperCase();
     const Model = this.getModelByType(normType);
@@ -451,35 +588,48 @@ class HeadTeacherResultService {
       throw err;
     }
 
-    if (existing.some(r => ['APPROVED', 'PUBLISHED'].includes(r.status))) {
-      const err = new Error('Approved or published results cannot be returned.');
+    if (existing.some(r => ['SUBMITTED_TO_ADMIN', 'APPROVED', 'PUBLISHED'].includes(r.status))) {
+      const err = new Error('Marksheets already forwarded to Admin or published cannot be sent back by Head Teacher.');
       err.statusCode = 403;
       throw err;
     }
 
     const returnable = existing.filter(r =>
-      ['SUBMITTED_TO_HEAD_TEACHER', 'UNDER_REVIEW'].includes(r.status)
+      ['SUBMITTED_TO_HEAD_TEACHER', 'UNDER_REVIEW', 'RETURNED_TO_HEAD_TEACHER'].includes(r.status)
     );
     if (returnable.length === 0) {
-      const err = new Error('Only submitted or under-review results can be returned for correction.');
+      const err = new Error('Only marksheets currently at Head Teacher level can be sent back to the Class Teacher.');
       err.statusCode = 400;
       throw err;
     }
 
     const trimmedReason = reason.trim();
     const now = new Date();
+    const retEvent = buildWorkflowEvent({
+      step: 4,
+      action: 'RETURNED_TO_CLASS_TEACHER',
+      fromStatus: returnable[0].status,
+      toStatus: 'RETURNED_TO_CLASS_TEACHER',
+      user,
+      assignmentRole: 'Head Teacher',
+      reason: trimmedReason,
+      at: now
+    });
 
     const upd = await Model.updateMany(
       {
         ...baseFilter,
-        status: { $in: ['SUBMITTED_TO_HEAD_TEACHER', 'UNDER_REVIEW'] }
+        status: { $in: ['SUBMITTED_TO_HEAD_TEACHER', 'UNDER_REVIEW', 'RETURNED_TO_HEAD_TEACHER'] }
       },
       {
         $set: {
-          status: 'RETURNED',
+          status: 'RETURNED_TO_CLASS_TEACHER',
           returnedByUserRef: user._id,
           returnedAt: now,
           returnReason: trimmedReason
+        },
+        $push: {
+          workflowHistory: retEvent
         }
       }
     );
@@ -492,15 +642,15 @@ class HeadTeacherResultService {
     const scopeLabel =
       normType === 'EXAMINATION'
         ? `${existing[0].examinationName} (${sec?.className || ''} - ${sec?.sectionName || ''})`
-        : `Final Academic Result (${sec?.className || ''} - ${sec?.sectionName || ''})`;
+        : `Final Academic Marksheet (${sec?.className || ''} - ${sec?.sectionName || ''})`;
 
     for (const ct of ctUsers) {
       await TeacherMarksService.notifyUser({
         schoolRef,
         schoolId,
         targetUser: ct,
-        title: `${normType === 'EXAMINATION' ? 'Examination' : 'Final'} Results Returned for Correction`,
-        message: `Head Teacher returned ${scopeLabel}. Reason: ${trimmedReason}`,
+        title: `${normType === 'EXAMINATION' ? 'Examination' : 'Final'} Marksheet Sent Back by Head Teacher`,
+        message: `Head Teacher sent back ${scopeLabel} to Class Teacher. Reason: ${trimmedReason}`,
         type: 'warning'
       });
     }
@@ -512,114 +662,27 @@ class HeadTeacherResultService {
       examinationRef: normType === 'EXAMINATION' ? examinationId : null,
       classRef: classId,
       sectionRef: sectionId,
-      action: normType === 'EXAMINATION' ? 'EXAM_RESULT_RETURNED' : 'FINAL_RESULT_RETURNED',
-      details: `Head Teacher returned ${scopeLabel}. Reason: ${trimmedReason}`,
+      action: normType === 'EXAMINATION' ? 'EXAM_RESULT_RETURNED_TO_CLASS_TEACHER' : 'FINAL_RESULT_RETURNED_TO_CLASS_TEACHER',
+      details: `Head Teacher sent back ${scopeLabel} to Class Teacher. Reason: ${trimmedReason}`,
       user
     });
 
     return {
       success: true,
       returnedCount: upd.modifiedCount,
-      message: `${scopeLabel} returned to Class Teacher for correction.`
+      message: `${scopeLabel} sent back to Class Teacher for correction.`
     };
   }
 
   /**
-   * 6. Officially Publish Approved Results (makes them accessible to Office Staff)
+   * 6. Head Teacher Publish Disabled — Step 5 Publishing belongs exclusively to School Administrator
    */
-  static async publishResults({ user, type = 'FINAL', academicYearId, examinationId, classId, sectionId }) {
-    const schoolId = user.schoolId.toUpperCase();
-    const schoolRef = user.schoolRef;
-    const { selectedYear } = await TeacherService.resolveAcademicYear(schoolId, academicYearId);
-    if (!selectedYear) throw new Error('Academic year not found.');
-
-    const normType = (type || 'FINAL').toUpperCase();
-    const Model = this.getModelByType(normType);
-
-    const baseFilter = {
-      schoolId,
-      academicYearRef: selectedYear._id,
-      classRef: classId,
-      sectionRef: sectionId
-    };
-    if (normType === 'EXAMINATION') baseFilter.examinationRef = examinationId;
-
-    const existing = await Model.find(baseFilter).lean();
-    if (existing.length === 0) {
-      const err = new Error('No result records found.');
-      err.statusCode = 404;
-      throw err;
-    }
-
-    const approvedRows = existing.filter(r => r.status === 'APPROVED');
-    if (approvedRows.length === 0) {
-      const err = new Error(
-        'Results must be verified and approved by the Head Teacher before official publication.'
-      );
-      err.statusCode = 400;
-      throw err;
-    }
-
-    const now = new Date();
-    const upd = await Model.updateMany(
-      {
-        ...baseFilter,
-        status: 'APPROVED'
-      },
-      {
-        $set: {
-          status: 'PUBLISHED',
-          publishedByUserRef: user._id,
-          publishedAt: now
-        }
-      }
+  static async publishResults() {
+    const err = new Error(
+      'Only the School Administrator can publish results (Step 5). Please verify and forward the batch to Admin.'
     );
-
-    const [sec, ctUsers] = await Promise.all([
-      SectionInfo.findById(sectionId).lean(),
-      TeacherMarksService.findClassTeacherUsers(schoolId, classId, sectionId)
-    ]);
-
-    const scopeLabel =
-      normType === 'EXAMINATION'
-        ? `${existing[0].examinationName} (${sec?.className || ''} - ${sec?.sectionName || ''})`
-        : `Final Academic Result (${sec?.className || ''} - ${sec?.sectionName || ''})`;
-
-    for (const ct of ctUsers) {
-      await TeacherMarksService.notifyUser({
-        schoolRef,
-        schoolId,
-        targetUser: ct,
-        title: `${normType === 'EXAMINATION' ? 'Examination' : 'Final'} Results Published`,
-        message: `Head Teacher published ${scopeLabel}.`,
-        type: 'success'
-      });
-    }
-
-    await this.notifyOfficeStaffOnPublish({
-      schoolRef,
-      schoolId,
-      title: `New ${normType === 'EXAMINATION' ? 'Examination' : 'Final'} Results Published`,
-      message: `${scopeLabel} (${upd.modifiedCount} students) is now officially published and available for download.`
-    });
-
-    await TeacherMarksService.logAudit({
-      schoolRef,
-      schoolId,
-      academicYearRef: selectedYear._id,
-      examinationRef: normType === 'EXAMINATION' ? examinationId : null,
-      classRef: classId,
-      sectionRef: sectionId,
-      action: normType === 'EXAMINATION' ? 'EXAM_RESULT_PUBLISHED' : 'FINAL_RESULT_PUBLISHED',
-      details: `Head Teacher published ${scopeLabel} (${upd.modifiedCount} students).`,
-      user
-    });
-
-    return {
-      success: true,
-      publishedCount: upd.modifiedCount,
-      message: `${scopeLabel} officially published and released to Office Staff.`
-    };
+    err.statusCode = 403;
+    throw err;
   }
 }
 

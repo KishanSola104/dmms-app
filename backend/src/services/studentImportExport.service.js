@@ -10,6 +10,13 @@ const ClassInfo = require('../models/classInfo.model');
 const SectionInfo = require('../models/sectionInfo.model');
 const SchoolInfo = require('../models/schoolInfo.model');
 const StudentService = require('./student.service');
+const {
+  validatePersonName,
+  validateMobileNumber,
+  validateEmailFormat,
+  createValidationError
+} = require('../utils/validation');
+const { runWithTransactionFallback } = require('../utils/dbTransaction');
 
 /**
  * Helper: Parse Excel Date (handles JS Date, serial numbers, YYYY-MM-DD, DD/MM/YYYY, DD-MM-YYYY)
@@ -241,15 +248,18 @@ class StudentImportExportService {
   static async parseAndPreviewImport({ schoolId, academicYearRef, importType, fileBuffer, fileName }) {
     const sId = schoolId.toUpperCase();
     if (!academicYearRef) {
-      throw new Error('Target academic year is required for import.');
+      throw createValidationError('Target academic year is required for import.', null, 400);
+    }
+    if (!mongoose.Types.ObjectId.isValid(academicYearRef)) {
+      throw createValidationError('Invalid academic year ID.', null, 400);
     }
 
     const academicYear = await AcademicYearInfo.findOne({ _id: academicYearRef, schoolId: sId });
     if (!academicYear) {
-      throw new Error('Academic year not found in this school.');
+      throw createValidationError('Academic year not found in this school.', null, 404);
     }
     if (academicYear.status === 'COMPLETED') {
-      throw new Error('Cannot import students into a completed academic year.');
+      throw createValidationError('Cannot import students into a completed academic year.', null, 400);
     }
 
     // Load all classes and sections in school for fast memory lookup
@@ -324,8 +334,8 @@ class StudentImportExportService {
     const ws = wb.Sheets[sheetName];
     const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', blankrows: false });
 
-    if (!aoa || aoa.length === 0) {
-      throw new Error('The uploaded Excel file contains no data rows.');
+    if (!aoa || aoa.length <= 1) {
+      throw createValidationError('The uploaded Excel file contains no data rows.', null, 400);
     }
 
     const headerRow = aoa[0] || [];
@@ -453,10 +463,18 @@ class StudentImportExportService {
         const admNo = getCellStr(r[admNoCol]).toUpperCase();
 
         // 1. Validate Student Name
+        let cleanRawName = rawName;
         if (!rawName) {
           errors.push('Student Name is required.');
+        } else {
+          const nameCheck = validatePersonName(rawName, 'Student Name');
+          if (!nameCheck.valid) {
+            errors.push(nameCheck.message);
+          } else {
+            cleanRawName = nameCheck.value;
+          }
         }
-        const { firstName, middleName, lastName, fullName } = parseStudentName(rawName);
+        const { firstName, middleName, lastName, fullName } = parseStudentName(cleanRawName);
 
         // 2. Validate Class & Section
         if (!classNameInput) {
@@ -525,24 +543,49 @@ class StudentImportExportService {
           }
         }
 
-        // 5. Build Guardian Records
-        const guardianDetails = [];
+        // 5. Validate Parent Names / Contacts when provided & Build Guardian Records
+        let cleanFatherName = fatherName;
         if (fatherName) {
+          const fnCheck = validatePersonName(fatherName, "Father's Name");
+          if (!fnCheck.valid) errors.push(fnCheck.message);
+          else cleanFatherName = fnCheck.value;
+        }
+        let cleanFatherContact = fatherContact;
+        if (fatherContact) {
+          const fcCheck = validateMobileNumber(fatherContact, "Father's Contact");
+          if (!fcCheck.valid) errors.push(fcCheck.message);
+          else cleanFatherContact = fcCheck.value;
+        }
+        let cleanMotherName = motherName;
+        if (motherName) {
+          const mnCheck = validatePersonName(motherName, "Mother's Name");
+          if (!mnCheck.valid) errors.push(mnCheck.message);
+          else cleanMotherName = mnCheck.value;
+        }
+        let cleanMotherContact = motherContact;
+        if (motherContact) {
+          const mcCheck = validateMobileNumber(motherContact, "Mother's Contact");
+          if (!mcCheck.valid) errors.push(mcCheck.message);
+          else cleanMotherContact = mcCheck.value;
+        }
+
+        const guardianDetails = [];
+        if (cleanFatherName) {
           guardianDetails.push({
-            fullName: fatherName,
+            fullName: cleanFatherName,
             relationship: 'Father',
             occupation: fatherOccupation,
-            mobileNumber: fatherContact,
+            mobileNumber: cleanFatherContact,
             email: '',
             isPrimaryContact: true
           });
         }
-        if (motherName) {
+        if (cleanMotherName) {
           guardianDetails.push({
-            fullName: motherName,
+            fullName: cleanMotherName,
             relationship: 'Mother',
             occupation: motherOccupation,
-            mobileNumber: motherContact,
+            mobileNumber: cleanMotherContact,
             email: '',
             isPrimaryContact: guardianDetails.length === 0
           });
@@ -567,7 +610,10 @@ class StudentImportExportService {
           // EXISTING_ENROLLMENT
           if (!admNo) {
             errors.push('Admission Number is required for existing student enrollment.');
+          } else if (seenAdmNos.has(admNo)) {
+            errors.push(`Duplicate admission number '${admNo}' within this Excel file.`);
           } else {
+            seenAdmNos.add(admNo);
             studentDoc = await StudentInfo.findOne({ schoolId: sId, admissionNumber: admNo }).lean();
             if (!studentDoc) {
               errors.push(`No student found with admission number '${admNo}' in this school.`);
@@ -593,18 +639,18 @@ class StudentImportExportService {
           firstName: firstName || studentDoc?.firstName || '',
           middleName: middleName || studentDoc?.middleName || '',
           lastName: lastName || studentDoc?.lastName || '',
-          fullName: rawName || fullName || studentDoc?.fullName || '',
+          fullName: cleanRawName || fullName || studentDoc?.fullName || '',
           dateOfBirth: dobFormatted || (studentDoc?.dateOfBirth ? new Date(studentDoc.dateOfBirth).toISOString().split('T')[0] : ''),
           gender: 'UNAVAILABLE',
           address,
           bloodGroup,
           religion,
-          fatherName,
+          fatherName: cleanFatherName,
           fatherOccupation,
-          fatherContact,
-          motherName,
+          fatherContact: cleanFatherContact,
+          motherName: cleanMotherName,
           motherOccupation,
-          motherContact,
+          motherContact: cleanMotherContact,
           studentPhone: '',
           studentEmail: '',
           guardianDetails: guardianDetails.length > 0 ? guardianDetails : (studentDoc?.guardianDetails || []),
@@ -697,13 +743,46 @@ class StudentImportExportService {
           } else {
             sectionRolls.add(rollNumber);
           }
+
+          const rollExistsInDb = await StudentEnrollmentInfo.exists({
+            schoolId: sId,
+            academicYearRef: academicYear._id,
+            classRef: matchedClass._id,
+            sectionRef: matchedSection._id,
+            rollNumber,
+            status: 'ACTIVE'
+          });
+          if (rollExistsInDb) {
+            errors.push(
+              `Roll number '${rollNumber}' is already assigned in section '${matchedSection.sectionName}' for this academic year.`
+            );
+          }
         }
 
         let studentDoc = null;
+        let cleanFirstName = firstName;
+        let cleanMiddleName = middleName;
+        let cleanLastName = lastName;
+        let cleanStudentPhone = studentPhone;
+        let cleanStudentEmail = studentEmail;
+        let cleanGuardianName = guardianName;
+        let cleanGuardianMobile = guardianMobile;
+        let cleanGuardianEmail = guardianEmail;
 
         if (importType === 'NEW_ADMISSION') {
-          if (!firstName) errors.push('First Name is required.');
-          if (!lastName) errors.push('Last Name is required.');
+          const fnCheck = validatePersonName(firstName, 'First Name');
+          if (!fnCheck.valid) errors.push(fnCheck.message);
+          else cleanFirstName = fnCheck.value;
+
+          if (middleName) {
+            const mnCheck = validatePersonName(middleName, 'Middle Name');
+            if (!mnCheck.valid) errors.push(mnCheck.message);
+            else cleanMiddleName = mnCheck.value;
+          }
+
+          const lnCheck = validatePersonName(lastName, 'Last Name');
+          if (!lnCheck.valid) errors.push(lnCheck.message);
+          else cleanLastName = lnCheck.value;
 
           if (!dobStr) {
             errors.push('Date of Birth is required.');
@@ -718,9 +797,31 @@ class StudentImportExportService {
             errors.push('Gender must be MALE, FEMALE, or OTHER.');
           }
 
-          if (!guardianName) errors.push('Guardian Name is required.');
+          const gnCheck = validatePersonName(guardianName, 'Guardian Name');
+          if (!gnCheck.valid) errors.push(gnCheck.message);
+          else cleanGuardianName = gnCheck.value;
+
           if (!guardianRel) errors.push('Guardian Relationship is required.');
-          if (!guardianMobile) errors.push('Guardian Mobile is required.');
+
+          const gmCheck = validateMobileNumber(guardianMobile, 'Guardian Mobile');
+          if (!gmCheck.valid) errors.push(gmCheck.message);
+          else cleanGuardianMobile = gmCheck.value;
+
+          if (studentPhone) {
+            const spCheck = validateMobileNumber(studentPhone, 'Student Phone');
+            if (!spCheck.valid) errors.push(spCheck.message);
+            else cleanStudentPhone = spCheck.value;
+          }
+          if (studentEmail) {
+            const seCheck = validateEmailFormat(studentEmail, 'Student Email');
+            if (!seCheck.valid) errors.push(seCheck.message);
+            else cleanStudentEmail = seCheck.value;
+          }
+          if (guardianEmail) {
+            const geCheck = validateEmailFormat(guardianEmail, 'Guardian Email');
+            if (!geCheck.valid) errors.push(geCheck.message);
+            else cleanGuardianEmail = geCheck.value;
+          }
 
           if (admNo) {
             if (seenAdmNos.has(admNo)) {
@@ -737,7 +838,10 @@ class StudentImportExportService {
           // EXISTING_ENROLLMENT
           if (!admNo) {
             errors.push('Admission Number is required for existing student enrollment.');
+          } else if (seenAdmNos.has(admNo)) {
+            errors.push(`Duplicate admission number '${admNo}' within this Excel file.`);
           } else {
+            seenAdmNos.add(admNo);
             studentDoc = await StudentInfo.findOne({ schoolId: sId, admissionNumber: admNo }).lean();
             if (!studentDoc) {
               errors.push(`No student found with admission number '${admNo}' in this school.`);
@@ -759,22 +863,22 @@ class StudentImportExportService {
         const rowData = {
           rowNumber: rowNum,
           admissionNumber: admNo,
-          firstName: firstName || studentDoc?.firstName || '',
-          middleName: middleName || studentDoc?.middleName || '',
-          lastName: lastName || studentDoc?.lastName || '',
-          fullName: [firstName || studentDoc?.firstName, middleName || studentDoc?.middleName, lastName || studentDoc?.lastName]
+          firstName: cleanFirstName || studentDoc?.firstName || '',
+          middleName: cleanMiddleName || studentDoc?.middleName || '',
+          lastName: cleanLastName || studentDoc?.lastName || '',
+          fullName: [cleanFirstName || studentDoc?.firstName, cleanMiddleName || studentDoc?.middleName, cleanLastName || studentDoc?.lastName]
             .filter(Boolean)
             .join(' '),
           dateOfBirth: dobStr || (studentDoc?.dateOfBirth ? new Date(studentDoc.dateOfBirth).toISOString().split('T')[0] : ''),
           gender: gender || studentDoc?.gender || '',
-          studentPhone: studentPhone || studentDoc?.contact?.phone || '',
-          studentEmail: studentEmail || studentDoc?.contact?.email || '',
+          studentPhone: cleanStudentPhone || studentDoc?.contact?.phone || '',
+          studentEmail: cleanStudentEmail || studentDoc?.contact?.email || '',
           guardianDetails: [
             {
-              fullName: guardianName,
+              fullName: cleanGuardianName,
               relationship: guardianRel || 'GUARDIAN',
-              mobileNumber: guardianMobile,
-              email: guardianEmail,
+              mobileNumber: cleanGuardianMobile,
+              email: cleanGuardianEmail,
               isPrimaryContact: true
             }
           ],
@@ -822,13 +926,29 @@ class StudentImportExportService {
   }) {
     const sId = schoolId.toUpperCase();
     if (!academicYearRef || !Array.isArray(validRows) || validRows.length === 0) {
-      throw new Error('academicYearRef and validRows are required.');
+      throw createValidationError('academicYearRef and validRows are required.', null, 400);
+    }
+    if (!mongoose.Types.ObjectId.isValid(academicYearRef)) {
+      throw createValidationError('Invalid academic year ID.', null, 400);
     }
 
     const academicYear = await AcademicYearInfo.findOne({ _id: academicYearRef, schoolId: sId });
     if (!academicYear) {
-      throw new Error('Academic year not found in this school.');
+      throw createValidationError('Academic year not found in this school.', null, 404);
     }
+    if (academicYear.status === 'COMPLETED') {
+      throw createValidationError('Cannot import students into a completed academic year.', null, 400);
+    }
+
+    const cleanImportType = importType === 'EXISTING_ENROLLMENT' ? 'EXISTING_ENROLLMENT' : 'NEW_ADMISSION';
+
+    // Load active classes and sections scoped to this school so client-supplied IDs cannot cross school boundaries
+    const [schoolClasses, schoolSections] = await Promise.all([
+      ClassInfo.find({ schoolId: sId, status: 'ACTIVE' }).lean(),
+      SectionInfo.find({ schoolId: sId, status: 'ACTIVE' }).lean()
+    ]);
+    const classById = new Map(schoolClasses.map((c) => [String(c._id), c]));
+    const sectionById = new Map(schoolSections.map((s) => [String(s._id), s]));
 
     // Create Audit Batch Record
     const batch = new StudentImportBatchInfo({
@@ -836,7 +956,7 @@ class StudentImportExportService {
       schoolId: sId,
       academicYearRef: academicYear._id,
       fileName: fileName || 'student_import.xlsx',
-      importType,
+      importType: cleanImportType,
       totalRecords: validRows.length,
       status: 'PROCESSING',
       importedBy: userId || null,
@@ -850,78 +970,173 @@ class StudentImportExportService {
 
     for (const row of validRows) {
       try {
-        let studentId = row.matchedStudentId;
+        const classDoc = row.classId && mongoose.Types.ObjectId.isValid(row.classId)
+          ? classById.get(String(row.classId))
+          : null;
+        const sectionDoc = row.sectionId && mongoose.Types.ObjectId.isValid(row.sectionId)
+          ? sectionById.get(String(row.sectionId))
+          : null;
 
-        if (importType === 'NEW_ADMISSION') {
-          // Resolve admission number
-          let finalAdmNo = row.admissionNumber;
-          if (!finalAdmNo) {
-            finalAdmNo = await StudentService.generateAdmissionNumber(sId);
-          }
-
-          const newStudent = new StudentInfo({
-            schoolRef,
-            schoolId: sId,
-            admissionNumber: finalAdmNo,
-            firstName: row.firstName,
-            middleName: row.middleName || '',
-            lastName: row.lastName || '',
-            dateOfBirth: new Date(row.dateOfBirth),
-            gender: row.gender || 'UNAVAILABLE',
-            address: row.address || '',
-            bloodGroup: row.bloodGroup || '',
-            religion: row.religion || '',
-            fatherOccupation: row.fatherOccupation || '',
-            motherOccupation: row.motherOccupation || '',
-            contact: {
-              phone: row.studentPhone || '',
-              email: row.studentEmail || ''
-            },
-            guardianDetails: row.guardianDetails || [],
-            admissionAcademicYearRef: academicYear._id,
-            admissionClassRef: row.classId,
-            admissionDate: new Date(row.enrollmentDate || Date.now()),
-            status: 'ACTIVE'
-          });
-
-          await newStudent.save();
-          studentId = newStudent._id;
+        if (!classDoc || !sectionDoc || String(sectionDoc.classRef) !== String(classDoc._id)) {
+          throw new Error('Selected class or section is invalid, inactive, or does not belong to this school.');
         }
 
-        // Create Enrollment Record
-        const newEnrollment = new StudentEnrollmentInfo({
-          schoolRef,
+        // Re-check section capacity right before enrollment
+        const currentCount = await StudentEnrollmentInfo.countDocuments({
           schoolId: sId,
-          studentRef: studentId,
           academicYearRef: academicYear._id,
-          classRef: row.classId,
-          sectionRef: row.sectionId,
-          rollNumber: row.rollNumber || '',
-          enrollmentDate: new Date(row.enrollmentDate || Date.now()),
-          status: 'ACTIVE',
-          remarks: row.remarks || `Imported via ${importType}`
+          classRef: classDoc._id,
+          sectionRef: sectionDoc._id,
+          status: 'ACTIVE'
         });
+        if (currentCount >= sectionDoc.maxCapacity) {
+          throw new Error(
+            `Section '${sectionDoc.sectionName}' has reached its maximum capacity of ${sectionDoc.maxCapacity}.`
+          );
+        }
 
-        await newEnrollment.save();
+        // Re-check roll number conflict within section & academic year
+        const cleanRoll = String(row.rollNumber || '').trim();
+        if (cleanRoll) {
+          const rollTaken = await StudentEnrollmentInfo.exists({
+            schoolId: sId,
+            academicYearRef: academicYear._id,
+            classRef: classDoc._id,
+            sectionRef: sectionDoc._id,
+            rollNumber: cleanRoll,
+            status: 'ACTIVE'
+          });
+          if (rollTaken) {
+            throw new Error(`Roll number '${cleanRoll}' is already assigned in section '${sectionDoc.sectionName}'.`);
+          }
+        }
 
-        // Create History Audit
-        const history = new StudentEnrollmentHistoryInfo({
-          schoolRef,
-          schoolId: sId,
-          studentRef: studentId,
-          enrollmentRef: newEnrollment._id,
-          academicYearRef: academicYear._id,
-          previousClassRef: null,
-          previousSectionRef: null,
-          newClassRef: row.classId,
-          newSectionRef: row.sectionId,
-          changeType: 'ADMISSION',
-          remarks: `Excel Batch Import (${importType})`,
-          changedBy: userId || null,
-          changedAt: new Date()
-        });
+        let studentId = row.matchedStudentId;
 
-        await history.save();
+        if (cleanImportType === 'NEW_ADMISSION') {
+          const fnCheck = validatePersonName(row.firstName, 'First Name');
+          if (!fnCheck.valid) throw new Error(fnCheck.message);
+          if (row.lastName) {
+            const lnCheck = validatePersonName(row.lastName, 'Last Name');
+            if (!lnCheck.valid) throw new Error(lnCheck.message);
+          }
+
+          if (row.admissionNumber) {
+            const cleanAdmNo = String(row.admissionNumber).trim().toUpperCase();
+            const admExists = await StudentInfo.exists({ schoolId: sId, admissionNumber: cleanAdmNo });
+            if (admExists) {
+              throw new Error(`Admission number '${cleanAdmNo}' already exists in this school.`);
+            }
+          }
+        } else {
+          if (!studentId || !mongoose.Types.ObjectId.isValid(studentId)) {
+            throw new Error('Matched student ID is invalid or missing.');
+          }
+          const existingStudent = await StudentInfo.findOne({
+            _id: studentId,
+            schoolId: sId,
+            status: 'ACTIVE'
+          }).lean();
+          if (!existingStudent) {
+            throw new Error('Student not found, inactive, or does not belong to this school.');
+          }
+          const alreadyEnrolled = await StudentEnrollmentInfo.exists({
+            schoolId: sId,
+            academicYearRef: academicYear._id,
+            studentRef: existingStudent._id
+          });
+          if (alreadyEnrolled) {
+            throw new Error(`Student '${existingStudent.admissionNumber}' is already enrolled in this academic year.`);
+          }
+          studentId = existingStudent._id;
+        }
+
+        let createdStudentId = null;
+        let createdEnrollmentId = null;
+        let createdHistoryId = null;
+
+        await runWithTransactionFallback(
+          async (session) => {
+            const saveOpts = session ? { session } : {};
+
+            if (cleanImportType === 'NEW_ADMISSION') {
+              let finalAdmNo = row.admissionNumber ? String(row.admissionNumber).trim().toUpperCase() : '';
+              if (!finalAdmNo) {
+                finalAdmNo = await StudentService.generateAdmissionNumber(sId);
+              }
+
+              const newStudent = new StudentInfo({
+                schoolRef,
+                schoolId: sId,
+                admissionNumber: finalAdmNo,
+                firstName: String(row.firstName || '').trim(),
+                middleName: String(row.middleName || '').trim(),
+                lastName: String(row.lastName || '').trim(),
+                dateOfBirth: new Date(row.dateOfBirth),
+                gender: row.gender || 'UNAVAILABLE',
+                address: row.address || '',
+                bloodGroup: row.bloodGroup || '',
+                religion: row.religion || '',
+                fatherOccupation: row.fatherOccupation || '',
+                motherOccupation: row.motherOccupation || '',
+                contact: {
+                  phone: row.studentPhone || '',
+                  email: row.studentEmail || ''
+                },
+                guardianDetails: Array.isArray(row.guardianDetails) ? row.guardianDetails : [],
+                admissionAcademicYearRef: academicYear._id,
+                admissionClassRef: classDoc._id,
+                admissionDate: new Date(row.enrollmentDate || Date.now()),
+                status: 'ACTIVE'
+              });
+
+              await newStudent.save(saveOpts);
+              createdStudentId = newStudent._id;
+              studentId = newStudent._id;
+            }
+
+            const newEnrollment = new StudentEnrollmentInfo({
+              schoolRef,
+              schoolId: sId,
+              studentRef: studentId,
+              academicYearRef: academicYear._id,
+              classRef: classDoc._id,
+              sectionRef: sectionDoc._id,
+              rollNumber: cleanRoll,
+              enrollmentDate: new Date(row.enrollmentDate || Date.now()),
+              status: 'ACTIVE',
+              remarks: row.remarks || `Imported via ${cleanImportType}`
+            });
+
+            await newEnrollment.save(saveOpts);
+            createdEnrollmentId = newEnrollment._id;
+
+            const history = new StudentEnrollmentHistoryInfo({
+              schoolRef,
+              schoolId: sId,
+              studentRef: studentId,
+              enrollmentRef: newEnrollment._id,
+              academicYearRef: academicYear._id,
+              previousClassRef: null,
+              previousSectionRef: null,
+              newClassRef: classDoc._id,
+              newSectionRef: sectionDoc._id,
+              changeType: 'ADMISSION',
+              remarks: `Excel Batch Import (${cleanImportType})`,
+              changedBy: userId || null,
+              changedAt: new Date()
+            });
+
+            await history.save(saveOpts);
+            createdHistoryId = history._id;
+          },
+          async () => {
+            if (createdHistoryId) await StudentEnrollmentHistoryInfo.deleteOne({ _id: createdHistoryId });
+            if (createdEnrollmentId) await StudentEnrollmentInfo.deleteOne({ _id: createdEnrollmentId });
+            if (createdStudentId) await StudentInfo.deleteOne({ _id: createdStudentId });
+          }
+        );
+
         successfulRecords++;
       } catch (rowErr) {
         failedRecords++;

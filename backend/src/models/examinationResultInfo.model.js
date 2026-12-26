@@ -1,4 +1,7 @@
 const mongoose = require('mongoose');
+const { createWorkflowHistorySchema } = require('../utils/marksheetWorkflow');
+
+const workflowHistorySubSchema = createWorkflowHistorySchema();
 
 const resultComponentSchema = new mongoose.Schema({
   componentName: { type: String, required: true, trim: true },
@@ -59,7 +62,19 @@ const examinationResultInfoSchema = new mongoose.Schema({
   termRemarkApproved: { type: Boolean, default: false },
   status: {
     type: String,
-    enum: ['GENERATED', 'SUBMITTED_TO_HEAD_TEACHER', 'UNDER_REVIEW', 'RETURNED', 'APPROVED', 'PUBLISHED'],
+    enum: [
+      'GENERATED',
+      'RETURNED_TO_SECTION_TEACHER',
+      'SUBMITTED_TO_CLASS_TEACHER',
+      'RETURNED_TO_CLASS_TEACHER',
+      'SUBMITTED_TO_HEAD_TEACHER',
+      'UNDER_REVIEW',
+      'RETURNED_TO_HEAD_TEACHER',
+      'SUBMITTED_TO_ADMIN',
+      'RETURNED',
+      'APPROVED',
+      'PUBLISHED'
+    ],
     default: 'GENERATED'
   },
   version: { type: Number, default: 1, min: 1 },
@@ -68,17 +83,26 @@ const examinationResultInfoSchema = new mongoose.Schema({
   generatedByUserRef: { type: mongoose.Schema.Types.ObjectId, ref: 'UserInfo', required: true },
   generatedByEmployeeRef: { type: mongoose.Schema.Types.ObjectId, ref: 'EmployeeInfo', default: null },
   generatedAt: { type: Date, default: Date.now },
+  sectionSubmittedByUserRef: { type: mongoose.Schema.Types.ObjectId, ref: 'UserInfo', default: null },
+  sectionSubmittedAt: { type: Date, default: null },
   submittedByUserRef: { type: mongoose.Schema.Types.ObjectId, ref: 'UserInfo', default: null },
   submittedAt: { type: Date, default: null },
   reviewedByUserRef: { type: mongoose.Schema.Types.ObjectId, ref: 'UserInfo', default: null },
   reviewedAt: { type: Date, default: null },
+  forwardedByUserRef: { type: mongoose.Schema.Types.ObjectId, ref: 'UserInfo', default: null },
+  forwardedAt: { type: Date, default: null },
   returnedByUserRef: { type: mongoose.Schema.Types.ObjectId, ref: 'UserInfo', default: null },
   returnedAt: { type: Date, default: null },
   returnReason: { type: String, trim: true, default: '' },
   approvedByUserRef: { type: mongoose.Schema.Types.ObjectId, ref: 'UserInfo', default: null },
   approvedAt: { type: Date, default: null },
   publishedByUserRef: { type: mongoose.Schema.Types.ObjectId, ref: 'UserInfo', default: null },
-  publishedAt: { type: Date, default: null }
+  publishedAt: { type: Date, default: null },
+  reopenedByUserRef: { type: mongoose.Schema.Types.ObjectId, ref: 'UserInfo', default: null },
+  reopenedAt: { type: Date, default: null },
+  reopenReason: { type: String, trim: true, default: '' },
+  reopenCount: { type: Number, default: 0, min: 0 },
+  workflowHistory: { type: [workflowHistorySubSchema], default: [] }
 }, {
   timestamps: true,
   collection: 'examination_result_info'

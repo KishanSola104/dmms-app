@@ -3,6 +3,9 @@ const ExaminationInfo = require('../models/examinationInfo.model');
 const ExaminationClassInfo = require('../models/examinationClassInfo.model');
 const AcademicYearInfo = require('../models/academicYearInfo.model');
 const ClassInfo = require('../models/classInfo.model');
+const MarksEntryInfo = require('../models/marksEntryInfo.model');
+const MarksSubmissionInfo = require('../models/marksSubmissionInfo.model');
+const { createValidationError } = require('../utils/validation');
 
 class ExaminationService {
   /**
@@ -15,19 +18,19 @@ class ExaminationService {
     if (startDate) {
       parsedStart = new Date(startDate);
       if (isNaN(parsedStart.getTime())) {
-        throw new Error('Invalid examination start date format.');
+        throw createValidationError('Invalid examination start date format.', null, 400);
       }
     }
 
     if (endDate) {
       parsedEnd = new Date(endDate);
       if (isNaN(parsedEnd.getTime())) {
-        throw new Error('Invalid examination end date format.');
+        throw createValidationError('Invalid examination end date format.', null, 400);
       }
     }
 
     if (parsedStart && parsedEnd && parsedStart > parsedEnd) {
-      throw new Error('Examination start date cannot be later than end date.');
+      throw createValidationError('Examination start date cannot be later than end date.', null, 400);
     }
 
     return { parsedStart, parsedEnd };
@@ -51,6 +54,9 @@ class ExaminationService {
     const query = { schoolId };
 
     if (academicYearRef) {
+      if (!mongoose.Types.ObjectId.isValid(academicYearRef)) {
+        throw createValidationError('Invalid academic year ID.', null, 400);
+      }
       query.academicYearRef = new mongoose.Types.ObjectId(academicYearRef);
     }
     if (status && status !== 'ALL') {
@@ -135,13 +141,16 @@ class ExaminationService {
    * Get single examination with assigned classes
    */
   static async getExaminationById({ schoolId, examinationId }) {
+    if (!mongoose.Types.ObjectId.isValid(examinationId)) {
+      throw createValidationError('Invalid examination ID.', null, 400);
+    }
     const exam = await ExaminationInfo.findOne({
       _id: examinationId,
       schoolId
     }).populate('academicYearRef', 'yearName yearCode');
 
     if (!exam) {
-      throw new Error('Examination not found.');
+      throw createValidationError('Examination not found.', null, 404);
     }
 
     const assignedClasses = await ExaminationClassInfo.find({
@@ -188,7 +197,10 @@ class ExaminationService {
     classIds = []
   }) {
     if (!academicYearRef || !examinationCode || !examinationName) {
-      throw new Error('Academic Year, Examination Code, and Examination Name are mandatory.');
+      throw createValidationError('Academic Year, Examination Code, and Examination Name are mandatory.', null, 400);
+    }
+    if (!mongoose.Types.ObjectId.isValid(academicYearRef)) {
+      throw createValidationError('Invalid Academic Year ID.', null, 400);
     }
 
     const cleanCode = examinationCode.trim().toUpperCase();
@@ -197,7 +209,7 @@ class ExaminationService {
     const cleanStatus = (status || 'UPCOMING').toUpperCase();
 
     if (!['UPCOMING', 'ONGOING', 'COMPLETED', 'CANCELLED'].includes(cleanStatus)) {
-      throw new Error("Status must be one of: 'UPCOMING', 'ONGOING', 'COMPLETED', 'CANCELLED'.");
+      throw createValidationError("Status must be one of: 'UPCOMING', 'ONGOING', 'COMPLETED', 'CANCELLED'.", null, 400);
     }
 
     // Validate Academic Year
@@ -206,7 +218,7 @@ class ExaminationService {
       schoolId
     });
     if (!academicYear) {
-      throw new Error('Academic Year not found or does not belong to your school.');
+      throw createValidationError('Academic Year not found or does not belong to your school.', null, 404);
     }
 
     // Validate dates
@@ -219,15 +231,18 @@ class ExaminationService {
       examinationCode: cleanCode
     });
     if (existingCode) {
-      throw new Error(`Examination Code '${cleanCode}' already exists for ${academicYear.yearName}.`);
+      throw createValidationError(`Examination Code '${cleanCode}' already exists for ${academicYear.yearName}.`, null, 409);
     }
 
     // Validate classIds
     if (!Array.isArray(classIds) || classIds.length === 0) {
-      throw new Error('Please select at least one class to assign to this examination.');
+      throw createValidationError('Please select at least one class to assign to this examination.', null, 400);
     }
 
     const uniqueClassIds = Array.from(new Set(classIds.map(id => id.toString())));
+    if (!uniqueClassIds.every(id => mongoose.Types.ObjectId.isValid(id))) {
+      throw createValidationError('One or more selected class IDs are invalid.', null, 400);
+    }
     const classDocs = await ClassInfo.find({
       _id: { $in: uniqueClassIds },
       schoolId,
@@ -235,7 +250,7 @@ class ExaminationService {
     });
 
     if (classDocs.length !== uniqueClassIds.length) {
-      throw new Error('One or more selected classes were not found or are currently inactive.');
+      throw createValidationError('One or more selected classes were not found or are currently inactive.', null, 400);
     }
 
     // Create Examination
@@ -299,12 +314,15 @@ class ExaminationService {
     status,
     classIds
   }) {
+    if (!mongoose.Types.ObjectId.isValid(examinationId)) {
+      throw createValidationError('Invalid examination ID.', null, 400);
+    }
     const examination = await ExaminationInfo.findOne({
       _id: examinationId,
       schoolId
     });
     if (!examination) {
-      throw new Error('Examination record not found.');
+      throw createValidationError('Examination record not found.', null, 404);
     }
 
     if (examinationCode) {
@@ -317,7 +335,7 @@ class ExaminationService {
           _id: { $ne: examination._id }
         });
         if (existing) {
-          throw new Error(`Examination Code '${cleanCode}' already exists in this academic year.`);
+          throw createValidationError(`Examination Code '${cleanCode}' already exists in this academic year.`, null, 409);
         }
         examination.examinationCode = cleanCode;
       }
@@ -338,7 +356,7 @@ class ExaminationService {
     if (status) {
       const cleanStatus = status.toUpperCase();
       if (!['UPCOMING', 'ONGOING', 'COMPLETED', 'CANCELLED'].includes(cleanStatus)) {
-        throw new Error("Status must be one of: 'UPCOMING', 'ONGOING', 'COMPLETED', 'CANCELLED'.");
+        throw createValidationError("Status must be one of: 'UPCOMING', 'ONGOING', 'COMPLETED', 'CANCELLED'.", null, 400);
       }
       examination.status = cleanStatus;
     }
@@ -348,10 +366,13 @@ class ExaminationService {
     // Synchronize class assignments if classIds provided
     if (classIds && Array.isArray(classIds)) {
       if (classIds.length === 0) {
-        throw new Error('At least one class must be assigned to the examination.');
+        throw createValidationError('At least one class must be assigned to the examination.', null, 400);
       }
 
       const uniqueClassIds = Array.from(new Set(classIds.map(id => id.toString())));
+      if (!uniqueClassIds.every(id => mongoose.Types.ObjectId.isValid(id))) {
+        throw createValidationError('One or more selected class IDs are invalid.', null, 400);
+      }
       const validClasses = await ClassInfo.find({
         _id: { $in: uniqueClassIds },
         schoolId,
@@ -359,7 +380,7 @@ class ExaminationService {
       });
 
       if (validClasses.length !== uniqueClassIds.length) {
-        throw new Error('One or more selected classes were not found or are currently inactive.');
+        throw createValidationError('One or more selected classes were not found or are currently inactive.', null, 400);
       }
 
       const existingClassAssignments = await ExaminationClassInfo.find({
@@ -373,19 +394,47 @@ class ExaminationService {
       // 1. Deactivate classes no longer selected
       for (const eca of existingClassAssignments) {
         if (!uniqueClassIds.includes(eca.classRef.toString()) && eca.status === 'ACTIVE') {
-          // Check if dependent marks exist (future phase dependency guard)
           const ExaminationSubjectInfo = mongoose.models.ExaminationSubjectInfo;
           if (ExaminationSubjectInfo) {
             const hasSubjects = await ExaminationSubjectInfo.findOne({
+              schoolId,
               examinationRef: examination._id,
               classRef: eca.classRef,
               status: 'ACTIVE'
             });
             if (hasSubjects) {
-              throw new Error(
-                `Cannot remove class '${eca.className}' because subject marks configuration already exists for this examination and class.`
+              throw createValidationError(
+                `Cannot remove class '${eca.className}' because subject marks configuration already exists for this examination and class.`,
+                null,
+                400
               );
             }
+          }
+          const hasMarksEntries = await MarksEntryInfo.exists({
+            schoolId,
+            examinationRef: examination._id,
+            classRef: eca.classRef,
+            $or: [
+              { totalMarksObtained: { $ne: null } },
+              { grade: { $nin: [null, ''] } },
+              { isAbsent: true }
+            ]
+          });
+          const hasNonEmptySubmission = await MarksSubmissionInfo.exists({
+            schoolId,
+            examinationRef: examination._id,
+            classRef: eca.classRef,
+            $or: [
+              { enteredCount: { $gt: 0 } },
+              { status: { $in: ['SUBMITTED', 'VERIFIED'] } }
+            ]
+          });
+          if (hasMarksEntries || hasNonEmptySubmission) {
+            throw createValidationError(
+              `Cannot remove class '${eca.className}' because marks entries or submissions already exist for this examination and class.`,
+              null,
+              400
+            );
           }
           eca.status = 'INACTIVE';
           await eca.save();
@@ -443,9 +492,12 @@ class ExaminationService {
    * Toggle examination status
    */
   static async toggleExaminationStatus({ schoolId, examinationId, status }) {
-    const cleanStatus = status.toUpperCase();
+    if (!mongoose.Types.ObjectId.isValid(examinationId)) {
+      throw createValidationError('Invalid examination ID.', null, 400);
+    }
+    const cleanStatus = typeof status === 'string' ? status.toUpperCase() : '';
     if (!['UPCOMING', 'ONGOING', 'COMPLETED', 'CANCELLED'].includes(cleanStatus)) {
-      throw new Error("Status must be one of: 'UPCOMING', 'ONGOING', 'COMPLETED', 'CANCELLED'.");
+      throw createValidationError("Status must be one of: 'UPCOMING', 'ONGOING', 'COMPLETED', 'CANCELLED'.", null, 400);
     }
 
     const examination = await ExaminationInfo.findOne({
@@ -453,7 +505,7 @@ class ExaminationService {
       schoolId
     });
     if (!examination) {
-      throw new Error('Examination record not found.');
+      throw createValidationError('Examination record not found.', null, 404);
     }
 
     examination.status = cleanStatus;
@@ -466,6 +518,9 @@ class ExaminationService {
    * Get assigned classes for an examination
    */
   static async getAssignedClassesForExamination({ schoolId, examinationId }) {
+    if (!mongoose.Types.ObjectId.isValid(examinationId)) {
+      throw createValidationError('Invalid examination ID.', null, 400);
+    }
     const classes = await ExaminationClassInfo.find({
       schoolId,
       examinationRef: new mongoose.Types.ObjectId(examinationId),

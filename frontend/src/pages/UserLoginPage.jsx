@@ -2,6 +2,9 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import Header from '../components/Header';
 import Footer from '../components/Footer';
+import PasswordInput from '../components/PasswordInput';
+import FieldError from '../components/FieldError';
+import { validateEmailFormat } from '../utils/validation';
 import { useSchoolAuth } from '../context/SchoolAuthContext';
 import { useUserAuth } from '../context/UserAuthContext';
 import { useBackendHealth } from '../context/BackendHealthContext';
@@ -249,6 +252,16 @@ const UserLoginPage = () => {
                   />
                   <User className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
                 </div>
+                {identifier.includes('@') && (() => {
+                  const fmt = validateEmailFormat(identifier, 'Email');
+                  return !fmt.valid ? (
+                    <FieldError
+                      message={fmt.message}
+                      suggestion={fmt.suggestion}
+                      onApplySuggestion={(fixed) => setIdentifier(fixed)}
+                    />
+                  ) : null;
+                })()}
               </div>
 
               {/* Password */}
@@ -269,20 +282,19 @@ const UserLoginPage = () => {
                     Forgot Password?
                   </button>
                 </div>
-                <div className="relative">
-                  <input
-                    type="password"
-                    value={password}
-                    onChange={(e) => {
-                      setPassword(e.target.value);
-                      setErrorMessage('');
-                    }}
-                    placeholder="••••••••••"
-                    className="w-full pl-9 pr-3.5 py-2.5 text-sm rounded-lg border border-slate-300 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-hidden transition-all"
-                    required
-                  />
-                  <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-                </div>
+                <PasswordInput
+                  id="user-login-password"
+                  name="password"
+                  value={password}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    setErrorMessage('');
+                  }}
+                  placeholder="••••••••••"
+                  autoComplete="current-password"
+                  leftIcon={<KeyRound className="w-4 h-4" />}
+                  required
+                />
               </div>
 
               {/* Submit Button */}

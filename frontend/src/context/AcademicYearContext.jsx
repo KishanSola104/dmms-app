@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo } from 'react';
 import api from '../services/api';
 import { useSchoolAuth } from './SchoolAuthContext';
 import { useUserAuth } from './UserAuthContext';
@@ -10,8 +10,12 @@ export const AcademicYearProvider = ({ children }) => {
   const { isUserAuthenticated } = useUserAuth();
   const [academicYears, setAcademicYears] = useState([]);
   const [selectedYear, setSelectedYear] = useState(() => {
-    const saved = localStorage.getItem('dmms_active_academic_year');
-    return saved ? JSON.parse(saved) : null;
+    try {
+      const saved = localStorage.getItem('dmms_active_academic_year');
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
   });
   const [loading, setLoading] = useState(false);
 
@@ -36,14 +40,19 @@ export const AcademicYearProvider = ({ children }) => {
     try {
       const res = await api.get('/common/academic-years');
       if (res.success && res.academicYears) {
-        setAcademicYears(res.academicYears);
-        // If no selected year or selected year not in list, pick the current one
-        if (!selectedYear || !res.academicYears.some(y => y._id === selectedYear._id)) {
-          const current = res.currentYear || res.academicYears[0];
-          setSelectedYear(current);
-          if (current) {
-            localStorage.setItem('dmms_active_academic_year', JSON.stringify(current));
-          }
+        const list = res.academicYears;
+        setAcademicYears(list);
+
+        // Refresh selectedYear object from server list so isCurrent/status stay accurate
+        const matched = selectedYear
+          ? list.find((y) => String(y._id) === String(selectedYear._id))
+          : null;
+        const resolved = matched || res.currentYear || list.find((y) => y.isCurrent) || list[0] || null;
+        setSelectedYear(resolved);
+        if (resolved) {
+          localStorage.setItem('dmms_active_academic_year', JSON.stringify(resolved));
+        } else {
+          localStorage.removeItem('dmms_active_academic_year');
         }
       }
     } catch (err) {
@@ -61,33 +70,34 @@ export const AcademicYearProvider = ({ children }) => {
     }
   }, [isSchoolAuthenticated, isUserAuthenticated]);
 
+  const activeYear = useMemo(
+    () => academicYears.find((y) => y.isCurrent) || null,
+    [academicYears]
+  );
+
+  const isViewingNonActiveYear = useMemo(
+    () => Boolean(selectedYear && activeYear && String(selectedYear._id) !== String(activeYear._id)),
+    [selectedYear, activeYear]
+  );
+
+  // Purely a viewing filter in client state; NEVER mutates database active year (isCurrent)
   const switchAcademicYear = async (yearId) => {
-    try {
-      const res = await api.post('/common/academic-years/switch', { yearId });
-      if (res.success && res.activeYear) {
-        setSelectedYear(res.activeYear);
-        localStorage.setItem('dmms_active_academic_year', JSON.stringify(res.activeYear));
-        // refresh list so active flags reflect accurately
-        await fetchAcademicYears();
-        return { success: true };
-      }
-    } catch (err) {
-      // Fallback: switch locally if endpoint fails
-      const found = academicYears.find(y => y._id === yearId);
-      if (found) {
-        setSelectedYear(found);
-        localStorage.setItem('dmms_active_academic_year', JSON.stringify(found));
-        return { success: true };
-      }
-      return { success: false, error: err.message };
+    const found = academicYears.find((y) => String(y._id) === String(yearId));
+    if (!found) {
+      return { success: false, error: 'Academic year not found.' };
     }
+    setSelectedYear(found);
+    localStorage.setItem('dmms_active_academic_year', JSON.stringify(found));
+    return { success: true, selectedYear: found };
   };
 
   return (
     <AcademicYearContext.Provider
       value={{
         academicYears,
+        activeYear,
         selectedYear,
+        isViewingNonActiveYear,
         switchAcademicYear,
         fetchAcademicYears,
         resetAcademicYears,

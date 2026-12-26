@@ -2,6 +2,9 @@ const ClassInfo = require('../models/classInfo.model');
 const SectionInfo = require('../models/sectionInfo.model');
 const UserInfo = require('../models/userInfo.model');
 const EmployeeInfo = require('../models/employeeInfo.model');
+const ConfirmationCodeService = require('./confirmationCode.service');
+const NotificationService = require('./notification.service');
+const { createValidationError } = require('../utils/validation');
 
 class ClassSectionService {
   /**
@@ -105,11 +108,50 @@ class ClassSectionService {
   }
 
   /**
-   * Create Class
+   * Determine teacher assignment transition action and validate optional teacher employee.
    */
-  static async createClass({ schoolId, schoolRef, classCode, className, classTeacherId, numberOfSections }) {
+  static async _resolveTeacherTransition({
+    schoolId,
+    prevTeacherRef,
+    incomingTeacherId,
+    assignAction,
+    changeAction,
+    removeAction,
+    roleLabel
+  }) {
+    const prevId = prevTeacherRef ? String(prevTeacherRef) : '';
+    const nextId = incomingTeacherId !== undefined ? String(incomingTeacherId || '').trim() : prevId;
+
+    let action = null;
+    if (prevId !== nextId) {
+      if (!prevId && nextId) action = assignAction;
+      else if (prevId && nextId) action = changeAction;
+      else if (prevId && !nextId) action = removeAction;
+    }
+
+    let teacherDoc = null;
+    if (incomingTeacherId !== undefined && nextId) {
+      teacherDoc = await EmployeeInfo.findOne({ _id: nextId, schoolId });
+      if (!teacherDoc) {
+        throw createValidationError(`Selected ${roleLabel} is invalid or does not belong to this school.`);
+      }
+    }
+
+    return {
+      changed: prevId !== nextId,
+      action,
+      prevId,
+      nextId,
+      teacherDoc
+    };
+  }
+
+  /**
+   * Create Class (First-time Class Teacher allocation requires Admin Confirmation Code: CLASS_TEACHER_ASSIGN)
+   */
+  static async createClass({ user, schoolId, schoolRef, classCode, className, classTeacherId, numberOfSections, confirmationCode }) {
     if (!classCode || !className) {
-      throw new Error('Class Code and Class Name are mandatory.');
+      throw createValidationError('Class Code and Class Name are mandatory.');
     }
 
     const cleanCode = classCode.trim().toUpperCase();
@@ -118,7 +160,7 @@ class ClassSectionService {
     // Check unique classCode within school
     const existing = await ClassInfo.findOne({ schoolId, classCode: cleanCode });
     if (existing) {
-      throw new Error(`Class Code '${cleanCode}' already exists in this school.`);
+      throw createValidationError(`Class Code '${cleanCode}' already exists in this school.`, { classCode: 'Duplicate class code.' }, 409);
     }
 
     let teacherRef = null;
@@ -127,7 +169,7 @@ class ClassSectionService {
     if (classTeacherId) {
       const teacher = await EmployeeInfo.findOne({ _id: classTeacherId, schoolId });
       if (!teacher) {
-        throw new Error('Selected Class Teacher is invalid or does not belong to this school.');
+        throw createValidationError('Selected Class Teacher is invalid or does not belong to this school.');
       }
       teacherRef = teacher._id;
       teacherName = teacher.fullName;
@@ -135,7 +177,17 @@ class ClassSectionService {
 
     const numSections = parseInt(numberOfSections, 10);
     if (isNaN(numSections) || numSections < 1) {
-      throw new Error('Number of sections must be a valid positive integer.');
+      throw createValidationError('Number of sections must be a valid positive integer.');
+    }
+
+    if (teacherRef) {
+      await ConfirmationCodeService.verifyAndConsume({
+        adminUserId: user?.userId,
+        schoolId,
+        action: 'CLASS_TEACHER_ASSIGN',
+        targetRecordId: `CREATE_CLASS:${cleanCode}`,
+        code: confirmationCode
+      });
     }
 
     const newClass = new ClassInfo({
@@ -152,6 +204,35 @@ class ClassSectionService {
 
     await newClass.save();
 
+    // Section 5: Class created -> In-app to All staff (0 email to all staff)
+    await NotificationService.notifyAllActiveStaffInApp({
+      schoolRef,
+      schoolId,
+      title: 'New Class Created',
+      message: `Class '${newClass.className}' (${newClass.classCode}) was created.`,
+      type: 'info',
+      actorUser: user
+    });
+
+    // Section 5: If a Class Teacher was allocated at creation -> In-app + Email to that teacher only
+    let emailFailures = [];
+    if (teacherRef) {
+      const [teacherUser] = await NotificationService.findActiveUsersByEmployeeRefs(schoolId, [teacherRef]);
+      if (teacherUser) {
+        emailFailures = await NotificationService.dispatchTeacherAllocationChanges({
+          schoolRef,
+          schoolId,
+          changes: [{
+            type: 'ALLOCATED',
+            label: `Class Teacher for ${newClass.className} (${newClass.classCode})`,
+            newTeacherUser: teacherUser
+          }],
+          actorUser: user,
+          eventType: 'CLASS_TEACHER_ALLOCATED'
+        });
+      }
+    }
+
     return {
       _id: newClass._id,
       classCode: newClass.classCode,
@@ -159,60 +240,109 @@ class ClassSectionService {
       classTeacherName: newClass.classTeacherName,
       numberOfSections: newClass.numberOfSections,
       totalCapacity: 0,
-      status: newClass.status
+      status: newClass.status,
+      emailFailures
     };
   }
 
   /**
-   * Edit Class
+   * Edit Class (Class Teacher assign/change/remove requires Admin Confirmation Code)
    */
-  static async editClass({ schoolId, classId, classCode, className, classTeacherId, numberOfSections }) {
+  static async editClass({ user, schoolId, classId, classCode, className, classTeacherId, numberOfSections, confirmationCode }) {
     const classDoc = await ClassInfo.findOne({ _id: classId, schoolId });
     if (!classDoc) {
-      throw new Error('Class not found.');
+      throw createValidationError('Class not found.', null, 404);
     }
 
+    let nextCode = classDoc.classCode;
     if (classCode) {
       const cleanCode = classCode.trim().toUpperCase();
       if (cleanCode !== classDoc.classCode) {
         const existing = await ClassInfo.findOne({ schoolId, classCode: cleanCode, _id: { $ne: classId } });
         if (existing) {
-          throw new Error(`Class Code '${cleanCode}' already exists in this school.`);
+          throw createValidationError(`Class Code '${cleanCode}' already exists in this school.`, { classCode: 'Duplicate class code.' }, 409);
         }
-        classDoc.classCode = cleanCode;
+        nextCode = cleanCode;
       }
     }
 
+    let nextNumSections = classDoc.numberOfSections;
+    if (numberOfSections !== undefined) {
+      const numSections = parseInt(numberOfSections, 10);
+      if (isNaN(numSections) || numSections < 1) {
+        throw createValidationError('Number of sections must be a valid positive integer.');
+      }
+      nextNumSections = numSections;
+    }
+
+    const transition = await this._resolveTeacherTransition({
+      schoolId,
+      prevTeacherRef: classDoc.classTeacherRef,
+      incomingTeacherId: classTeacherId,
+      assignAction: 'CLASS_TEACHER_ASSIGN',
+      changeAction: 'CLASS_TEACHER_CHANGE',
+      removeAction: 'CLASS_TEACHER_REMOVE',
+      roleLabel: 'Class Teacher'
+    });
+
+    if (transition.changed) {
+      await ConfirmationCodeService.verifyAndConsume({
+        adminUserId: user?.userId,
+        schoolId,
+        action: transition.action,
+        targetRecordId: classDoc._id.toString(),
+        code: confirmationCode
+      });
+    }
+
+    classDoc.classCode = nextCode;
     if (className) {
       classDoc.className = className.trim();
     }
+    classDoc.numberOfSections = nextNumSections;
 
     if (classTeacherId !== undefined) {
-      if (classTeacherId) {
-        const teacher = await EmployeeInfo.findOne({ _id: classTeacherId, schoolId });
-        if (!teacher) {
-          throw new Error('Selected Class Teacher is invalid or does not belong to this school.');
-        }
-        classDoc.classTeacherRef = teacher._id;
-        classDoc.classTeacherName = teacher.fullName;
+      if (transition.teacherDoc) {
+        classDoc.classTeacherRef = transition.teacherDoc._id;
+        classDoc.classTeacherName = transition.teacherDoc.fullName;
       } else {
         classDoc.classTeacherRef = null;
         classDoc.classTeacherName = '';
       }
     }
 
-    if (numberOfSections !== undefined) {
-      const numSections = parseInt(numberOfSections, 10);
-      if (isNaN(numSections) || numSections < 1) {
-        throw new Error('Number of sections must be a valid positive integer.');
-      }
-      classDoc.numberOfSections = numSections;
-    }
-
     await classDoc.save();
 
     // Recalculate capacity
     const cap = await this.recalculateClassCapacity(classDoc._id);
+
+    // Section 5: Teacher allocated / reallocated / deallocated on Class
+    let emailFailures = [];
+    if (transition.changed) {
+      const empIdsToFetch = [transition.prevId, transition.nextId].filter(Boolean);
+      const userList = await NotificationService.findActiveUsersByEmployeeRefs(schoolId, empIdsToFetch);
+      const byEmp = new Map(userList.map((u) => [String(u.employeeRef?._id || u.employeeRef), u]));
+
+      const label = `Class Teacher for ${classDoc.className} (${classDoc.classCode})`;
+      const changeType = !transition.prevId && transition.nextId
+        ? 'ALLOCATED'
+        : transition.prevId && transition.nextId
+          ? 'REALLOCATED'
+          : 'DEALLOCATED';
+
+      emailFailures = await NotificationService.dispatchTeacherAllocationChanges({
+        schoolRef: classDoc.schoolRef,
+        schoolId,
+        changes: [{
+          type: changeType,
+          label,
+          oldTeacherUser: transition.prevId ? byEmp.get(String(transition.prevId)) : null,
+          newTeacherUser: transition.nextId ? byEmp.get(String(transition.nextId)) : null
+        }],
+        actorUser: user,
+        eventType: `CLASS_TEACHER_${changeType}`
+      });
+    }
 
     return {
       _id: classDoc._id,
@@ -221,26 +351,77 @@ class ClassSectionService {
       classTeacherName: classDoc.classTeacherName,
       numberOfSections: classDoc.numberOfSections,
       totalCapacity: cap,
-      status: classDoc.status
+      status: classDoc.status,
+      emailFailures
     };
   }
 
   /**
-   * Toggle Class Status
+   * Toggle Class Status (Deactivation requires Admin Confirmation Code: DEACTIVATE_CLASS)
    */
-  static async toggleClassStatus({ schoolId, classId, status }) {
+  static async toggleClassStatus({ user, schoolId, classId, status, confirmationCode }) {
     const classDoc = await ClassInfo.findOne({ _id: classId, schoolId });
     if (!classDoc) {
-      throw new Error('Class not found.');
+      throw createValidationError('Class not found.', null, 404);
     }
 
-    classDoc.status = status.toUpperCase();
+    const nextStatus = String(status || '').trim().toUpperCase();
+    if (!['ACTIVE', 'INACTIVE'].includes(nextStatus)) {
+      throw createValidationError("Class status must be 'ACTIVE' or 'INACTIVE'.");
+    }
+
+    const wasActive = classDoc.status !== 'INACTIVE';
+    if (nextStatus === 'INACTIVE' && wasActive) {
+      await ConfirmationCodeService.verifyAndConsume({
+        adminUserId: user?.userId,
+        schoolId,
+        action: 'DEACTIVATE_CLASS',
+        targetRecordId: classDoc._id.toString(),
+        code: confirmationCode
+      });
+    }
+
+    classDoc.status = nextStatus;
     await classDoc.save();
+
+    // Section 5: Class deactivated -> In-app to All staff, Email to Affected teacher only
+    let emailFailures = [];
+    if (nextStatus === 'INACTIVE' && wasActive) {
+      await NotificationService.notifyAllActiveStaffInApp({
+        schoolRef: classDoc.schoolRef,
+        schoolId,
+        title: 'Class Deactivated',
+        message: `Class '${classDoc.className}' (${classDoc.classCode}) has been deactivated.`,
+        type: 'warning',
+        actorUser: user
+      });
+
+      if (classDoc.classTeacherRef) {
+        const [affectedTeacher] = await NotificationService.findActiveUsersByEmployeeRefs(schoolId, [classDoc.classTeacherRef]);
+        if (affectedTeacher && affectedTeacher.email) {
+          const mailRes = await NotificationService.sendInfoEmailWithTracking({
+            schoolRef: classDoc.schoolRef,
+            schoolId,
+            to: affectedTeacher.email,
+            recipientName: affectedTeacher.employeeRef?.fullName || affectedTeacher.userId,
+            recipientUserId: affectedTeacher.userId,
+            subject: `[DMMS] Class Deactivated - ${classDoc.className}`,
+            title: 'Class Deactivated',
+            headerColor: '#ea580c',
+            bodyHtml: `<p>Hello <strong>${affectedTeacher.employeeRef?.fullName || affectedTeacher.userId}</strong>,</p><p>Class <strong>${classDoc.className}</strong> (<code>${classDoc.classCode}</code>), for which you are assigned as Class Teacher, has been deactivated.</p>`,
+            eventType: 'CLASS_DEACTIVATED',
+            actorUser: user
+          });
+          if (!mailRes.success && !mailRes.skipped) emailFailures.push(mailRes);
+        }
+      }
+    }
 
     return {
       _id: classDoc._id,
       className: classDoc.className,
-      status: classDoc.status
+      status: classDoc.status,
+      emailFailures
     };
   }
 
@@ -308,16 +489,16 @@ class ClassSectionService {
   }
 
   /**
-   * Create Section
+   * Create Section (First-time Section Teacher allocation requires Admin Confirmation Code: SECTION_TEACHER_ASSIGN)
    */
-  static async createSection({ schoolId, schoolRef, classId, sectionCode, sectionName, sectionTeacherId, maxCapacity }) {
+  static async createSection({ user, schoolId, schoolRef, classId, sectionCode, sectionName, sectionTeacherId, maxCapacity, confirmationCode }) {
     if (!classId || !sectionCode || !sectionName || !maxCapacity) {
-      throw new Error('Class, Section Code, Section Name, and Maximum Capacity are mandatory.');
+      throw createValidationError('Class, Section Code, Section Name, and Maximum Capacity are mandatory.');
     }
 
     const classDoc = await ClassInfo.findOne({ _id: classId, schoolId });
     if (!classDoc) {
-      throw new Error('Selected class not found in this school.');
+      throw createValidationError('Selected class not found in this school.', null, 404);
     }
 
     const cleanCode = sectionCode.trim().toUpperCase();
@@ -325,7 +506,7 @@ class ClassSectionService {
     const capacityNum = parseInt(maxCapacity, 10);
 
     if (isNaN(capacityNum) || capacityNum < 1) {
-      throw new Error('Maximum Capacity must be a positive integer.');
+      throw createValidationError('Maximum Capacity must be a positive integer.');
     }
 
     // Check unique sectionCode within this class in this school
@@ -335,7 +516,7 @@ class ClassSectionService {
       sectionCode: cleanCode
     });
     if (existing) {
-      throw new Error(`Section Code '${cleanCode}' already exists for class '${classDoc.className}'.`);
+      throw createValidationError(`Section Code '${cleanCode}' already exists for class '${classDoc.className}'.`, { sectionCode: 'Duplicate section code.' }, 409);
     }
 
     let teacherRef = null;
@@ -344,10 +525,18 @@ class ClassSectionService {
     if (sectionTeacherId) {
       const teacher = await EmployeeInfo.findOne({ _id: sectionTeacherId, schoolId });
       if (!teacher) {
-        throw new Error('Selected Section Teacher is invalid or does not belong to this school.');
+        throw createValidationError('Selected Section Teacher is invalid or does not belong to this school.');
       }
       teacherRef = teacher._id;
       teacherName = teacher.fullName;
+
+      await ConfirmationCodeService.verifyAndConsume({
+        adminUserId: user?.userId,
+        schoolId,
+        action: 'SECTION_TEACHER_ASSIGN',
+        targetRecordId: `CREATE_SECTION:${classId}:${cleanCode}`,
+        code: confirmationCode
+      });
     }
 
     const section = new SectionInfo({
@@ -369,6 +558,35 @@ class ClassSectionService {
     // Recalculate class capacity
     await this.recalculateClassCapacity(classDoc._id);
 
+    // Section 5: Section created -> In-app to All staff (0 email to all staff)
+    await NotificationService.notifyAllActiveStaffInApp({
+      schoolRef,
+      schoolId,
+      title: 'New Section Created',
+      message: `Section '${section.sectionName}' (${section.sectionCode}) was created under ${section.className}.`,
+      type: 'info',
+      actorUser: user
+    });
+
+    // Section 5: If a Section Teacher was allocated at creation -> In-app + Email to that teacher only
+    let emailFailures = [];
+    if (teacherRef) {
+      const [teacherUser] = await NotificationService.findActiveUsersByEmployeeRefs(schoolId, [teacherRef]);
+      if (teacherUser) {
+        emailFailures = await NotificationService.dispatchTeacherAllocationChanges({
+          schoolRef,
+          schoolId,
+          changes: [{
+            type: 'ALLOCATED',
+            label: `Section Teacher for ${section.className} - ${section.sectionName} (${section.sectionCode})`,
+            newTeacherUser: teacherUser
+          }],
+          actorUser: user,
+          eventType: 'SECTION_TEACHER_ALLOCATED'
+        });
+      }
+    }
+
     return {
       _id: section._id,
       sectionCode: section.sectionCode,
@@ -376,67 +594,99 @@ class ClassSectionService {
       className: section.className,
       sectionTeacherName: section.sectionTeacherName,
       maxCapacity: section.maxCapacity,
-      status: section.status
+      status: section.status,
+      emailFailures
     };
   }
 
   /**
    * Edit Section
    */
-  static async editSection({ schoolId, sectionId, classId, sectionCode, sectionName, sectionTeacherId, maxCapacity }) {
+  /**
+   * Edit Section (Section Teacher assign/change/remove requires Admin Confirmation Code)
+   */
+  static async editSection({ user, schoolId, sectionId, classId, sectionCode, sectionName, sectionTeacherId, maxCapacity, confirmationCode }) {
     const section = await SectionInfo.findOne({ _id: sectionId, schoolId });
     if (!section) {
-      throw new Error('Section not found.');
+      throw createValidationError('Section not found.', null, 404);
     }
 
     const oldClassId = section.classRef;
 
+    let nextClassRef = section.classRef;
+    let nextClassCode = section.classCode;
+    let nextClassName = section.className;
+
     if (classId && classId.toString() !== section.classRef.toString()) {
       const targetClass = await ClassInfo.findOne({ _id: classId, schoolId });
       if (!targetClass) {
-        throw new Error('Target class not found.');
+        throw createValidationError('Target class not found.', null, 404);
       }
-      section.classRef = targetClass._id;
-      section.classCode = targetClass.classCode;
-      section.className = targetClass.className;
+      nextClassRef = targetClass._id;
+      nextClassCode = targetClass.classCode;
+      nextClassName = targetClass.className;
     }
 
+    let nextSectionCode = section.sectionCode;
     if (sectionCode) {
       const cleanCode = sectionCode.trim().toUpperCase();
-      if (cleanCode !== section.sectionCode) {
+      if (cleanCode !== section.sectionCode || nextClassRef.toString() !== oldClassId.toString()) {
         const existing = await SectionInfo.findOne({
           schoolId,
-          classRef: section.classRef,
+          classRef: nextClassRef,
           sectionCode: cleanCode,
           _id: { $ne: sectionId }
         });
         if (existing) {
-          throw new Error(`Section Code '${cleanCode}' already exists for this class.`);
+          throw createValidationError(`Section Code '${cleanCode}' already exists for this class.`, { sectionCode: 'Duplicate section code.' }, 409);
         }
-        section.sectionCode = cleanCode;
+        nextSectionCode = cleanCode;
       }
     }
+
+    let nextCapacity = section.maxCapacity;
+    if (maxCapacity !== undefined) {
+      const capacityNum = parseInt(maxCapacity, 10);
+      if (isNaN(capacityNum) || capacityNum < 1) {
+        throw createValidationError('Maximum Capacity must be a positive integer.');
+      }
+      nextCapacity = capacityNum;
+    }
+
+    const transition = await this._resolveTeacherTransition({
+      schoolId,
+      prevTeacherRef: section.sectionTeacherRef,
+      incomingTeacherId: sectionTeacherId,
+      assignAction: 'SECTION_TEACHER_ASSIGN',
+      changeAction: 'SECTION_TEACHER_CHANGE',
+      removeAction: 'SECTION_TEACHER_REMOVE',
+      roleLabel: 'Section Teacher'
+    });
+
+    if (transition.changed) {
+      await ConfirmationCodeService.verifyAndConsume({
+        adminUserId: user?.userId,
+        schoolId,
+        action: transition.action,
+        targetRecordId: section._id.toString(),
+        code: confirmationCode
+      });
+    }
+
+    section.classRef = nextClassRef;
+    section.classCode = nextClassCode;
+    section.className = nextClassName;
+    section.sectionCode = nextSectionCode;
 
     if (sectionName) {
       section.sectionName = sectionName.trim();
     }
-
-    if (maxCapacity !== undefined) {
-      const capacityNum = parseInt(maxCapacity, 10);
-      if (isNaN(capacityNum) || capacityNum < 1) {
-        throw new Error('Maximum Capacity must be a positive integer.');
-      }
-      section.maxCapacity = capacityNum;
-    }
+    section.maxCapacity = nextCapacity;
 
     if (sectionTeacherId !== undefined) {
-      if (sectionTeacherId) {
-        const teacher = await EmployeeInfo.findOne({ _id: sectionTeacherId, schoolId });
-        if (!teacher) {
-          throw new Error('Selected Section Teacher is invalid or does not belong to this school.');
-        }
-        section.sectionTeacherRef = teacher._id;
-        section.sectionTeacherName = teacher.fullName;
+      if (transition.teacherDoc) {
+        section.sectionTeacherRef = transition.teacherDoc._id;
+        section.sectionTeacherName = transition.teacherDoc.fullName;
       } else {
         section.sectionTeacherRef = null;
         section.sectionTeacherName = '';
@@ -451,6 +701,34 @@ class ClassSectionService {
       await this.recalculateClassCapacity(oldClassId);
     }
 
+    // Section 5: Teacher allocated / reallocated / deallocated on Section
+    let emailFailures = [];
+    if (transition.changed) {
+      const empIdsToFetch = [transition.prevId, transition.nextId].filter(Boolean);
+      const userList = await NotificationService.findActiveUsersByEmployeeRefs(schoolId, empIdsToFetch);
+      const byEmp = new Map(userList.map((u) => [String(u.employeeRef?._id || u.employeeRef), u]));
+
+      const label = `Section Teacher for ${section.className} - ${section.sectionName} (${section.sectionCode})`;
+      const changeType = !transition.prevId && transition.nextId
+        ? 'ALLOCATED'
+        : transition.prevId && transition.nextId
+          ? 'REALLOCATED'
+          : 'DEALLOCATED';
+
+      emailFailures = await NotificationService.dispatchTeacherAllocationChanges({
+        schoolRef: section.schoolRef,
+        schoolId,
+        changes: [{
+          type: changeType,
+          label,
+          oldTeacherUser: transition.prevId ? byEmp.get(String(transition.prevId)) : null,
+          newTeacherUser: transition.nextId ? byEmp.get(String(transition.nextId)) : null
+        }],
+        actorUser: user,
+        eventType: `SECTION_TEACHER_${changeType}`
+      });
+    }
+
     return {
       _id: section._id,
       sectionCode: section.sectionCode,
@@ -458,29 +736,80 @@ class ClassSectionService {
       className: section.className,
       sectionTeacherName: section.sectionTeacherName,
       maxCapacity: section.maxCapacity,
-      status: section.status
+      status: section.status,
+      emailFailures
     };
   }
 
   /**
-   * Toggle Section Status
+   * Toggle Section Status (Deactivation requires Admin Confirmation Code: DEACTIVATE_SECTION)
    */
-  static async toggleSectionStatus({ schoolId, sectionId, status }) {
+  static async toggleSectionStatus({ user, schoolId, sectionId, status, confirmationCode }) {
     const section = await SectionInfo.findOne({ _id: sectionId, schoolId });
     if (!section) {
-      throw new Error('Section not found.');
+      throw createValidationError('Section not found.', null, 404);
     }
 
-    section.status = status.toUpperCase();
+    const nextStatus = String(status || '').trim().toUpperCase();
+    if (!['ACTIVE', 'INACTIVE'].includes(nextStatus)) {
+      throw createValidationError("Section status must be 'ACTIVE' or 'INACTIVE'.");
+    }
+
+    const wasActive = section.status !== 'INACTIVE';
+    if (nextStatus === 'INACTIVE' && wasActive) {
+      await ConfirmationCodeService.verifyAndConsume({
+        adminUserId: user?.userId,
+        schoolId,
+        action: 'DEACTIVATE_SECTION',
+        targetRecordId: section._id.toString(),
+        code: confirmationCode
+      });
+    }
+
+    section.status = nextStatus;
     await section.save();
 
     // Recalculate class capacity
     await this.recalculateClassCapacity(section.classRef);
 
+    // Section 5: Section deactivated -> In-app to All staff, Email to Affected teacher only
+    let emailFailures = [];
+    if (nextStatus === 'INACTIVE' && wasActive) {
+      await NotificationService.notifyAllActiveStaffInApp({
+        schoolRef: section.schoolRef,
+        schoolId,
+        title: 'Section Deactivated',
+        message: `Section '${section.sectionName}' (${section.sectionCode}) in ${section.className} has been deactivated.`,
+        type: 'warning',
+        actorUser: user
+      });
+
+      if (section.sectionTeacherRef) {
+        const [affectedTeacher] = await NotificationService.findActiveUsersByEmployeeRefs(schoolId, [section.sectionTeacherRef]);
+        if (affectedTeacher && affectedTeacher.email) {
+          const mailRes = await NotificationService.sendInfoEmailWithTracking({
+            schoolRef: section.schoolRef,
+            schoolId,
+            to: affectedTeacher.email,
+            recipientName: affectedTeacher.employeeRef?.fullName || affectedTeacher.userId,
+            recipientUserId: affectedTeacher.userId,
+            subject: `[DMMS] Section Deactivated - ${section.className} (${section.sectionName})`,
+            title: 'Section Deactivated',
+            headerColor: '#ea580c',
+            bodyHtml: `<p>Hello <strong>${affectedTeacher.employeeRef?.fullName || affectedTeacher.userId}</strong>,</p><p>Section <strong>${section.sectionName}</strong> in <strong>${section.className}</strong>, for which you are assigned as Section Teacher, has been deactivated.</p>`,
+            eventType: 'SECTION_DEACTIVATED',
+            actorUser: user
+          });
+          if (!mailRes.success && !mailRes.skipped) emailFailures.push(mailRes);
+        }
+      }
+    }
+
     return {
       _id: section._id,
       sectionName: section.sectionName,
-      status: section.status
+      status: section.status,
+      emailFailures
     };
   }
 }

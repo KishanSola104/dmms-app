@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import DashboardLayout from '../components/DashboardLayout';
+import PasswordInput from '../components/PasswordInput';
+import FailedEmailRetryBanner from '../components/FailedEmailRetryBanner';
 import { useUserAuth } from '../context/UserAuthContext';
 import api from '../services/api';
 import { KeyRound, Shield, Check, AlertCircle, Loader2, Lock, Building } from 'lucide-react';
@@ -28,6 +30,7 @@ const ChangePasswordPage = () => {
   const [schoolLoading, setSchoolLoading] = useState(false);
   const [schoolError, setSchoolError] = useState('');
   const [schoolSuccess, setSchoolSuccess] = useState('');
+  const [schoolEmailFailures, setSchoolEmailFailures] = useState([]);
 
   useEffect(() => {
     if (searchParams.get('tab') === 'school' && currentUser?.roleCode === 'ADMIN') {
@@ -65,6 +68,10 @@ const ChangePasswordPage = () => {
       setPersonalError('Password must contain at least one uppercase letter, one lowercase letter, and one number.');
       return;
     }
+    if (!/[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]/.test(personalNew)) {
+      setPersonalError('Password must contain at least one special character.');
+      return;
+    }
 
     setPersonalLoading(true);
     try {
@@ -89,8 +96,10 @@ const ChangePasswordPage = () => {
 
   const handleSchoolSubmit = async (e) => {
     e.preventDefault();
+    if (schoolLoading) return;
     setSchoolError('');
     setSchoolSuccess('');
+    setSchoolEmailFailures([]);
 
     if (!schoolCurrent || !schoolNew || !schoolConfirm) {
       setSchoolError('All school password fields are required.');
@@ -112,6 +121,10 @@ const ChangePasswordPage = () => {
       setSchoolError('Password must contain at least one uppercase, one lowercase, and one number.');
       return;
     }
+    if (!/[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]/.test(schoolNew)) {
+      setSchoolError('Password must contain at least one special character.');
+      return;
+    }
 
     setSchoolLoading(true);
     try {
@@ -122,7 +135,8 @@ const ChangePasswordPage = () => {
       });
 
       if (res.success) {
-        setSchoolSuccess('The institutional School Password has been changed successfully.');
+        setSchoolSuccess(res.message || 'School password updated.');
+        setSchoolEmailFailures(res.emailFailures || []);
         setSchoolCurrent('');
         setSchoolNew('');
         setSchoolConfirm('');
@@ -204,54 +218,51 @@ const ChangePasswordPage = () => {
 
             <form onSubmit={handlePersonalSubmit} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="personal-current-password" className="block text-xs font-semibold text-slate-700 mb-1">
                   Current Password <span className="text-rose-500">*</span>
                 </label>
-                <div className="relative">
-                  <input
-                    type="password"
-                    value={personalCurrent}
-                    onChange={(e) => setPersonalCurrent(e.target.value)}
-                    placeholder="Enter existing password"
-                    className="w-full pl-9 pr-3.5 py-2.5 text-sm rounded-lg border border-slate-300 focus:ring-2 focus:ring-blue-500 outline-hidden"
-                    required
-                  />
-                  <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-                </div>
+                <PasswordInput
+                  id="personal-current-password"
+                  name="personalCurrent"
+                  value={personalCurrent}
+                  onChange={(e) => setPersonalCurrent(e.target.value)}
+                  placeholder="Enter existing password"
+                  autoComplete="current-password"
+                  leftIcon={<KeyRound className="w-4 h-4" />}
+                  required
+                />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="personal-new-password" className="block text-xs font-semibold text-slate-700 mb-1">
                   New Password <span className="text-rose-500">*</span>
                 </label>
-                <div className="relative">
-                  <input
-                    type="password"
-                    value={personalNew}
-                    onChange={(e) => setPersonalNew(e.target.value)}
-                    placeholder="Create new strong password"
-                    className="w-full pl-9 pr-3.5 py-2.5 text-sm rounded-lg border border-slate-300 focus:ring-2 focus:ring-blue-500 outline-hidden"
-                    required
-                  />
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-                </div>
+                <PasswordInput
+                  id="personal-new-password"
+                  name="personalNew"
+                  value={personalNew}
+                  onChange={(e) => setPersonalNew(e.target.value)}
+                  placeholder="Create new strong password"
+                  autoComplete="new-password"
+                  leftIcon={<Lock className="w-4 h-4" />}
+                  required
+                />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="personal-confirm-password" className="block text-xs font-semibold text-slate-700 mb-1">
                   Confirm New Password <span className="text-rose-500">*</span>
                 </label>
-                <div className="relative">
-                  <input
-                    type="password"
-                    value={personalConfirm}
-                    onChange={(e) => setPersonalConfirm(e.target.value)}
-                    placeholder="Repeat new password"
-                    className="w-full pl-9 pr-3.5 py-2.5 text-sm rounded-lg border border-slate-300 focus:ring-2 focus:ring-blue-500 outline-hidden"
-                    required
-                  />
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-                </div>
+                <PasswordInput
+                  id="personal-confirm-password"
+                  name="personalConfirm"
+                  value={personalConfirm}
+                  onChange={(e) => setPersonalConfirm(e.target.value)}
+                  placeholder="Repeat new password"
+                  autoComplete="new-password"
+                  leftIcon={<Lock className="w-4 h-4" />}
+                  required
+                />
               </div>
 
               <div className="pt-2">
@@ -299,62 +310,62 @@ const ChangePasswordPage = () => {
             )}
 
             {schoolSuccess && (
-              <div className="mb-4 p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex items-start space-x-3 text-emerald-800 text-xs">
-                <Check className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
-                <span>{schoolSuccess}</span>
+              <div className="mb-4 space-y-3">
+                <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex items-start space-x-3 text-emerald-800 text-xs">
+                  <Check className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
+                  <span>{schoolSuccess}</span>
+                </div>
+                <FailedEmailRetryBanner failures={schoolEmailFailures} />
               </div>
             )}
 
             <form onSubmit={handleSchoolSubmit} className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="school-current-password" className="block text-xs font-semibold text-slate-700 mb-1">
                   Current School Password <span className="text-rose-500">*</span>
                 </label>
-                <div className="relative">
-                  <input
-                    type="password"
-                    value={schoolCurrent}
-                    onChange={(e) => setSchoolCurrent(e.target.value)}
-                    placeholder="Enter current school password"
-                    className="w-full pl-9 pr-3.5 py-2.5 text-sm rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-hidden"
-                    required
-                  />
-                  <Building className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-                </div>
+                <PasswordInput
+                  id="school-current-password"
+                  name="schoolCurrent"
+                  value={schoolCurrent}
+                  onChange={(e) => setSchoolCurrent(e.target.value)}
+                  placeholder="Enter current school password"
+                  autoComplete="current-password"
+                  leftIcon={<Building className="w-4 h-4" />}
+                  required
+                />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="school-new-password" className="block text-xs font-semibold text-slate-700 mb-1">
                   New School Password <span className="text-rose-500">*</span>
                 </label>
-                <div className="relative">
-                  <input
-                    type="password"
-                    value={schoolNew}
-                    onChange={(e) => setSchoolNew(e.target.value)}
-                    placeholder="Create new strong school password"
-                    className="w-full pl-9 pr-3.5 py-2.5 text-sm rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-hidden"
-                    required
-                  />
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-                </div>
+                <PasswordInput
+                  id="school-new-password"
+                  name="schoolNew"
+                  value={schoolNew}
+                  onChange={(e) => setSchoolNew(e.target.value)}
+                  placeholder="Create new strong school password"
+                  autoComplete="new-password"
+                  leftIcon={<Lock className="w-4 h-4" />}
+                  required
+                />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                <label htmlFor="school-confirm-password" className="block text-xs font-semibold text-slate-700 mb-1">
                   Confirm New School Password <span className="text-rose-500">*</span>
                 </label>
-                <div className="relative">
-                  <input
-                    type="password"
-                    value={schoolConfirm}
-                    onChange={(e) => setSchoolConfirm(e.target.value)}
-                    placeholder="Repeat new school password"
-                    className="w-full pl-9 pr-3.5 py-2.5 text-sm rounded-lg border border-slate-300 focus:ring-2 focus:ring-indigo-500 outline-hidden"
-                    required
-                  />
-                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-                </div>
+                <PasswordInput
+                  id="school-confirm-password"
+                  name="schoolConfirm"
+                  value={schoolConfirm}
+                  onChange={(e) => setSchoolConfirm(e.target.value)}
+                  placeholder="Repeat new school password"
+                  autoComplete="new-password"
+                  leftIcon={<Lock className="w-4 h-4" />}
+                  required
+                />
               </div>
 
               <div className="pt-2">

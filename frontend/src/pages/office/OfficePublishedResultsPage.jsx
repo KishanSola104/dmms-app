@@ -287,7 +287,7 @@ const OfficePublishedResultsPage = () => {
               Published Results &amp; Marksheets
             </h1>
             <p className="mt-1 text-sm text-slate-500">
-              Access officially published academic results approved and released by the Head Teacher. Download or print individual marksheets and class-wise registers.
+              Access officially published marksheets (read-only). Download or print individual student marksheets and class-wise registers.
             </p>
           </div>
           <button

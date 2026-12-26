@@ -225,6 +225,7 @@ const StudentPromotionPage = () => {
 
   // Preview Distribution
   const handleGeneratePreview = async () => {
+    if (previewing) return;
     if (selectedStudentIds.size === 0) {
       setAlert({ type: 'error', message: 'Please select at least one student to promote or repeat.' });
       return;
@@ -308,6 +309,7 @@ const StudentPromotionPage = () => {
 
   // Confirm & Execute Promotion
   const handleExecutePromotion = async () => {
+    if (executing) return;
     setExecuting(true);
     try {
       const payload = {

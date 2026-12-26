@@ -8,6 +8,7 @@ const ExaminationResultInfo = require('../models/examinationResultInfo.model');
 const FinalAcademicResultInfo = require('../models/finalAcademicResultInfo.model');
 const DownloadHistoryInfo = require('../models/downloadHistoryInfo.model');
 const NotificationInfo = require('../models/notificationInfo.model');
+const NotificationService = require('./notification.service');
 const TeacherService = require('./teacher.service');
 const TeacherResultService = require('./teacherResult.service');
 const AuditLogService = require('./auditLog.service');
@@ -446,17 +447,15 @@ class OfficeResultsService {
     const sId = user.schoolId.toUpperCase();
     const { selectedYear, academicYears } = await TeacherService.resolveAcademicYear(sId, academicYearId);
 
-    const notificationsPromise = NotificationInfo.find({
-      schoolId: sId,
-      $or: [
-        { targetUserRef: user._id },
-        { targetRoleCode: user.roleCode },
-        { targetRoleCode: 'ALL' }
-      ]
-    })
+    const audienceFilter = NotificationService.buildAudienceFilter(user);
+    const notificationsPromise = NotificationInfo.find(audienceFilter)
       .sort({ createdAt: -1 })
       .limit(6)
       .lean();
+    const unreadNotifCountPromise = NotificationInfo.countDocuments({
+      ...audienceFilter,
+      isRead: false
+    });
 
     const recentDownloadsPromise = DownloadHistoryInfo.find({
       schoolId: sId,
@@ -468,7 +467,11 @@ class OfficeResultsService {
       .lean();
 
     if (!selectedYear) {
-      const [notifications, recentDownloads] = await Promise.all([notificationsPromise, recentDownloadsPromise]);
+      const [notifications, recentDownloads, unreadNotifCount] = await Promise.all([
+        notificationsPromise,
+        recentDownloadsPromise,
+        unreadNotifCountPromise
+      ]);
       return {
         selectedAcademicYear: null,
         availableAcademicYears: academicYears,
@@ -477,7 +480,7 @@ class OfficeResultsService {
           totalPublishedExamResults: 0,
           availableAcademicReportsCount: 0,
           myTotalDownloads: recentDownloads.length,
-          unreadNotifications: notifications.filter(n => !n.isRead).length
+          unreadNotifications: unreadNotifCount
         },
         recentlyPublishedResults: [],
         availableReports: [],
@@ -487,7 +490,7 @@ class OfficeResultsService {
     }
 
     const ayId = selectedYear._id;
-    const [publishedFinal, publishedExam, notifications, recentDownloads, totalDownloadsCount] = await Promise.all([
+    const [publishedFinal, publishedExam, notifications, recentDownloads, totalDownloadsCount, unreadNotifCount] = await Promise.all([
       FinalAcademicResultInfo.find({ schoolId: sId, academicYearRef: ayId, status: 'PUBLISHED' })
         .sort({ publishedAt: -1 })
         .lean(),
@@ -496,7 +499,8 @@ class OfficeResultsService {
         .lean(),
       notificationsPromise,
       recentDownloadsPromise,
-      DownloadHistoryInfo.countDocuments({ schoolId: sId, downloadedByUserRef: user._id, academicYearRef: ayId })
+      DownloadHistoryInfo.countDocuments({ schoolId: sId, downloadedByUserRef: user._id, academicYearRef: ayId }),
+      unreadNotifCountPromise
     ]);
 
     // Group recently published batches
@@ -557,7 +561,7 @@ class OfficeResultsService {
         totalPublishedExamResults: publishedExam.length,
         availableAcademicReportsCount: availableReports.filter(a => a.count > 0).length,
         myTotalDownloads: totalDownloadsCount,
-        unreadNotifications: notifications.filter(n => !n.isRead).length
+        unreadNotifications: unreadNotifCount
       },
       recentlyPublishedResults,
       availableReports,

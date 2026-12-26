@@ -29,7 +29,7 @@ const HomePage = () => {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-linear-to-b from-slate-50 via-white to-slate-50">
+    <div className="min-h-screen flex flex-col bg-gradient-to-b from-slate-50 via-white to-slate-50">
       {/* 1. Header */}
       <Header />
 
@@ -47,7 +47,7 @@ const HomePage = () => {
 
               <h1 className="text-4xl sm:text-5xl lg:text-6xl font-extrabold text-slate-900 tracking-tight leading-tight">
                 Digital Marksheet <br />
-                <span className="text-transparent bg-clip-text bg-linear-to-r from-blue-600 to-indigo-600">
+                <span className="text-transparent bg-clip-text bg-gradient-to-r from-blue-600 to-indigo-600">
                   Management System
                 </span>
               </h1>
@@ -145,7 +145,7 @@ const HomePage = () => {
             {/* Right Column: Home Page illustration / image */}
             <div className="lg:col-span-5 flex justify-center">
               <div className="relative w-full max-w-lg">
-                <div className="absolute -inset-1 bg-linear-to-r from-blue-600 to-indigo-600 rounded-2xl blur-lg opacity-20"></div>
+                <div className="absolute -inset-1 bg-gradient-to-r from-blue-600 to-indigo-600 rounded-2xl blur-lg opacity-20"></div>
                 <div className="relative bg-white rounded-2xl shadow-xl overflow-hidden border border-slate-100 p-2 sm:p-4">
                   <img
                     src={homeImg}

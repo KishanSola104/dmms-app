@@ -34,8 +34,7 @@ const DashboardPage = () => {
 
   const isTeacherPanel =
     activePanel === 'TEACHER' &&
-    (currentUser?.roleCode === 'TEACHER' ||
-      (currentUser?.roleCode === 'HEAD_TEACHER' && !!currentUser?.teachingAccess?.hasTeachingAccess));
+    (currentUser?.roleCode === 'TEACHER' || currentUser?.roleCode === 'HEAD_TEACHER');
 
   // If active panel is HEAD_TEACHER, render dedicated Head Teacher Dashboard
   if (currentUser?.roleCode === 'HEAD_TEACHER' && !isTeacherPanel) {
@@ -62,7 +61,8 @@ const DashboardPage = () => {
   const fetchDashboardStats = async () => {
     setLoading(true);
     try {
-      const res = await api.get('/common/dashboard-stats');
+      const q = selectedYear?._id ? `?academicYearId=${selectedYear._id}` : '';
+      const res = await api.get(`/common/dashboard-stats${q}`);
       if (res.success) {
         setStatsData(res);
       }
@@ -142,7 +142,10 @@ const DashboardPage = () => {
       <div className="mt-4 flex flex-wrap items-center gap-3 text-xs text-purple-100">
         <div className="flex items-center space-x-1.5 bg-black/25 px-3 py-1.5 rounded-lg border border-white/10">
           <Calendar className="w-3.5 h-3.5 text-purple-300" />
-          <span>Active Year: <strong>{selectedYear?.yearCode || 'N/A'}</strong></span>
+          <span>
+            Viewing Year: <strong>{selectedYear?.yearCode || 'N/A'}</strong>
+            {selectedYear?.isCurrent ? ' (Active)' : ''}
+          </span>
         </div>
         <div className="flex items-center space-x-1.5 bg-black/25 px-3 py-1.5 rounded-lg border border-white/10">
           <Shield className="w-3.5 h-3.5 text-blue-300" />
@@ -283,17 +286,6 @@ const DashboardPage = () => {
                   </Link>
                 </div>
               </div>
-
-              {/* System Security Notice */}
-              <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-5 text-xs text-amber-900 space-y-2">
-                <div className="flex items-center space-x-2 font-bold text-amber-950">
-                  <AlertCircle className="w-4 h-4 text-amber-600" />
-                  <span>Security &amp; Data Isolation</span>
-                </div>
-                <p className="leading-relaxed">
-                  All marksheet records, student details, and faculty entries are strictly scoped to School ID <strong>{currentSchool?.schoolId}</strong>.
-                </p>
-              </div>
             </div>
           </div>
         )}
@@ -316,9 +308,13 @@ const DashboardPage = () => {
                 ))}
               </div>
 
-              <div className="mt-6 p-4 bg-purple-50 border border-purple-200 rounded-xl text-xs text-purple-900 space-y-1">
-                <p className="font-bold">Next Sprint Roadmap (Module 2):</p>
-                <p className="text-slate-600">Class management, teacher subject allocations, and grading policy configuration will be available in the upcoming Sprint.</p>
+              <div className="mt-6 flex flex-wrap gap-3">
+                <Link to="/head-teacher/classes" className="px-3.5 py-2 bg-purple-50 hover:bg-purple-100 border border-purple-200 rounded-xl text-xs font-semibold text-purple-800 transition-colors">
+                  Classes &amp; Sections Overview
+                </Link>
+                <Link to="/head-teacher/teacher-assignments" className="px-3.5 py-2 bg-purple-50 hover:bg-purple-100 border border-purple-200 rounded-xl text-xs font-semibold text-purple-800 transition-colors">
+                  Teacher Assignments
+                </Link>
               </div>
             </div>
 
@@ -333,42 +329,6 @@ const DashboardPage = () => {
                 <Link to="/change-password" className="block p-3 bg-slate-50 hover:bg-slate-100 rounded-xl text-xs font-semibold text-slate-700">
                   Update Account Password
                 </Link>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* ROLE 3: TEACHER SPECIFIC CONTENT */}
-        {currentUser?.roleCode === 'TEACHER' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-8 bg-white rounded-2xl shadow-xs border border-slate-200 p-6">
-              <h2 className="text-base font-bold text-slate-900 mb-4 flex items-center space-x-2">
-                <BookOpen className="w-5 h-5 text-emerald-600" />
-                <span>Today's Classroom &amp; Teaching Schedule</span>
-              </h2>
-
-              <div className="space-y-3">
-                {statsData?.teachingSchedule?.map((item, i) => (
-                  <div key={i} className="p-4 bg-emerald-50/50 border border-emerald-100 rounded-xl flex items-center justify-between text-xs">
-                    <div>
-                      <p className="font-bold text-slate-900">{item.subject}</p>
-                      <p className="text-slate-500 mt-0.5">{item.period}</p>
-                    </div>
-                    <span className="font-semibold text-emerald-800 bg-white px-2.5 py-1 rounded border border-emerald-200">
-                      {item.classRoom}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="lg:col-span-4 bg-white rounded-2xl shadow-xs border border-slate-200 p-6">
-              <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider mb-4">
-                Marksheet Portal Status
-              </h3>
-              <div className="p-4 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-900 space-y-2">
-                <p className="font-semibold">Term: {selectedYear?.yearCode}</p>
-                <p className="text-slate-600">Marks entry portal will unlock automatically once examination schedules are published.</p>
               </div>
             </div>
           </div>

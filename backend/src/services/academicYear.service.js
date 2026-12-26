@@ -1,4 +1,6 @@
+const mongoose = require('mongoose');
 const AcademicYearInfo = require('../models/academicYearInfo.model');
+const { escapeRegex, createValidationError } = require('../utils/validation');
 
 class AcademicYearService {
   /**
@@ -80,21 +82,21 @@ class AcademicYearService {
    */
   static async validateAcademicYearRules({ schoolId, yearName, startDate, endDate, excludeId = null }) {
     if (!yearName || !yearName.trim()) {
-      throw new Error('Academic Year Name is mandatory.');
+      throw createValidationError('Academic Year Name is mandatory.', null, 400);
     }
     if (!startDate || !endDate) {
-      throw new Error('Both Start Date and End Date are required.');
+      throw createValidationError('Both Start Date and End Date are required.', null, 400);
     }
 
     const start = new Date(startDate);
     const end = new Date(endDate);
 
     if (isNaN(start.getTime()) || isNaN(end.getTime())) {
-      throw new Error('Please provide valid Start and End dates.');
+      throw createValidationError('Please provide valid Start and End dates.', null, 400);
     }
 
     if (start >= end) {
-      throw new Error('Start Date must be earlier than End Date.');
+      throw createValidationError('Start Date must be earlier than End Date.', null, 400);
     }
 
     const now = new Date();
@@ -103,30 +105,30 @@ class AcademicYearService {
 
     // 1. Past academic years must not be created (startYear >= currentCalendarYear and end date not in the past)
     if (startYear < currentCalendarYear) {
-      throw new Error(`Past academic years cannot be created. The start year cannot be earlier than the current calendar year (${currentCalendarYear}).`);
+      throw createValidationError(`Past academic years cannot be created. The start year cannot be earlier than the current calendar year (${currentCalendarYear}).`, null, 400);
     }
 
     if (end < new Date(now.getFullYear(), now.getMonth(), now.getDate())) {
-      throw new Error('Cannot create an academic year that has already ended in the past.');
+      throw createValidationError('Cannot create an academic year that has already ended in the past.', null, 400);
     }
 
     // 2. Starting year must not be more than three calendar years ahead
     const maxStartYear = currentCalendarYear + 3;
     if (startYear > maxStartYear) {
-      throw new Error(`The starting year cannot be more than three calendar years ahead (Max allowed start year: ${maxStartYear}).`);
+      throw createValidationError(`The starting year cannot be more than three calendar years ahead (Max allowed start year: ${maxStartYear}).`, null, 400);
     }
 
     // 3. Prevent duplicate academic year names or year codes in the same school
     const duplicateQuery = {
       schoolId,
-      yearName: { $regex: new RegExp(`^${yearName.trim()}$`, 'i') }
+      yearName: { $regex: new RegExp(`^${escapeRegex(yearName.trim())}$`, 'i') }
     };
     if (excludeId) {
       duplicateQuery._id = { $ne: excludeId };
     }
     const duplicate = await AcademicYearInfo.findOne(duplicateQuery);
     if (duplicate) {
-      throw new Error(`An academic year named '${yearName.trim()}' already exists for this school.`);
+      throw createValidationError(`An academic year named '${yearName.trim()}' already exists for this school.`, null, 409);
     }
 
     // 4. Prevent overlapping academic-year date ranges within the same school
@@ -143,7 +145,7 @@ class AcademicYearService {
     if (overlapping) {
       const overlapStart = new Date(overlapping.startDate).toLocaleDateString('en-GB');
       const overlapEnd = new Date(overlapping.endDate).toLocaleDateString('en-GB');
-      throw new Error(`The date range overlaps with existing academic year '${overlapping.yearName}' (${overlapStart} - ${overlapEnd}).`);
+      throw createValidationError(`The date range overlaps with existing academic year '${overlapping.yearName}' (${overlapStart} - ${overlapEnd}).`, null, 409);
     }
 
     return { start, end };
@@ -168,7 +170,7 @@ class AcademicYearService {
     let shouldBeCurrent = false;
     if (isCurrent) {
       if (now < start || now > end) {
-        throw new Error('An academic year can only be set as Current if today falls within its Start and End date range.');
+        throw createValidationError('An academic year can only be set as Current if today falls within its Start and End date range.', null, 400);
       }
       shouldBeCurrent = true;
       // Demote existing current year
@@ -209,9 +211,12 @@ class AcademicYearService {
    * Edit Academic Year
    */
   static async editAcademicYear({ schoolId, yearId, yearName, startDate, endDate, isCurrent }) {
+    if (!mongoose.Types.ObjectId.isValid(yearId)) {
+      throw createValidationError('Invalid academic year ID.', null, 400);
+    }
     const academicYear = await AcademicYearInfo.findOne({ _id: yearId, schoolId });
     if (!academicYear) {
-      throw new Error('Academic year not found.');
+      throw createValidationError('Academic year not found.', null, 404);
     }
 
     const { start, end } = await this.validateAcademicYearRules({
@@ -231,7 +236,7 @@ class AcademicYearService {
     if (isCurrent !== undefined) {
       if (isCurrent) {
         if (now < start || now > end) {
-          throw new Error('Cannot set academic year as Current because today does not fall within its date range.');
+          throw createValidationError('Cannot set academic year as Current because today does not fall within its date range.', null, 400);
         }
         await AcademicYearInfo.updateMany({ schoolId }, { $set: { isCurrent: false } });
         academicYear.isCurrent = true;
@@ -259,9 +264,12 @@ class AcademicYearService {
    * Set an Academic Year as Current
    */
   static async setAsCurrent({ schoolId, yearId }) {
+    if (!mongoose.Types.ObjectId.isValid(yearId)) {
+      throw createValidationError('Invalid academic year ID.', null, 400);
+    }
     const year = await AcademicYearInfo.findOne({ _id: yearId, schoolId });
     if (!year) {
-      throw new Error('Academic year not found.');
+      throw createValidationError('Academic year not found.', null, 404);
     }
 
     const now = new Date();
@@ -269,10 +277,10 @@ class AcademicYearService {
     const end = new Date(year.endDate);
 
     if (now < start) {
-      throw new Error('Cannot set a future (Upcoming) academic year as Current.');
+      throw createValidationError('Cannot set a future (Upcoming) academic year as Current.', null, 400);
     }
     if (now > end) {
-      throw new Error('Cannot set a past (Finished) academic year as Current.');
+      throw createValidationError('Cannot set a past (Finished) academic year as Current.', null, 400);
     }
 
     await AcademicYearInfo.updateMany({ schoolId }, { $set: { isCurrent: false } });

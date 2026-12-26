@@ -6,6 +6,8 @@ import AdminDataTable from '../../components/admin/AdminDataTable';
 import AdminPagination from '../../components/admin/AdminPagination';
 import AdminModal from '../../components/admin/AdminModal';
 import StatusBadge from '../../components/admin/StatusBadge';
+import ConfirmationCodeModal from '../../components/admin/ConfirmationCodeModal';
+import FailedEmailRetryBanner from '../../components/FailedEmailRetryBanner';
 import api from '../../services/api';
 import {
   Layers,
@@ -34,6 +36,7 @@ const SectionManagementPage = () => {
   });
 
   const [alert, setAlert] = useState({ type: '', message: '' });
+  const [emailFailures, setEmailFailures] = useState([]);
 
   // Modal State
   const [modalMode, setModalMode] = useState(null); // 'create' | 'edit' | null
@@ -47,6 +50,13 @@ const SectionManagementPage = () => {
   });
   const [formSubmitting, setFormSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
+  const [confirmModal, setConfirmModal] = useState({
+    isOpen: false,
+    action: '',
+    targetRecordId: '',
+    targetLabel: '',
+    onConfirmWithCode: null
+  });
 
   useEffect(() => {
     fetchMetadata();
@@ -122,32 +132,88 @@ const SectionManagementPage = () => {
     setFormError('');
   };
 
+  const executeCreate = async (confirmationCode = '') => {
+    const res = await api.post('/admin/sections', {
+      ...formData,
+      confirmationCode: confirmationCode || undefined
+    });
+    if (res.success) {
+      setEmailFailures(res.emailFailures || []);
+      setAlert({
+        type: 'success',
+        message: `Section '${res.section.sectionName}' created successfully. Class capacity updated.`
+      });
+      setModalMode(null);
+      fetchSections(1);
+    }
+  };
+
+  const executeEdit = async (confirmationCode = '') => {
+    const res = await api.put(`/admin/sections/${selectedSection._id}`, {
+      ...formData,
+      confirmationCode: confirmationCode || undefined
+    });
+    if (res.success) {
+      setEmailFailures(res.emailFailures || []);
+      setAlert({
+        type: 'success',
+        message: `Section '${res.section.sectionName}' updated successfully.`
+      });
+      setModalMode(null);
+      fetchSections(pagination.currentPage);
+    }
+  };
+
   const handleSubmitForm = async (e) => {
     e.preventDefault();
-    setFormSubmitting(true);
+    if (formSubmitting) return;
     setFormError('');
 
+    const cleanCode = String(formData.sectionCode || '').trim().toUpperCase();
+    const cleanName = String(formData.sectionName || '').trim();
+    const parentClass = classesList.find((c) => String(c._id) === String(formData.classId));
+    const scopeName = `${parentClass?.className || 'Class'} - ${cleanName || cleanCode}`;
+
+    if (modalMode === 'create' && formData.sectionTeacherId) {
+      const teacherObj = teachers.find((t) => String(t.employeeId) === String(formData.sectionTeacherId));
+      setConfirmModal({
+        isOpen: true,
+        action: 'SECTION_TEACHER_ASSIGN',
+        targetRecordId: `CREATE_SECTION:${formData.classId}:${cleanCode}`,
+        targetLabel: `${scopeName} (${teacherObj?.fullName || 'Selected Teacher'})`,
+        onConfirmWithCode: executeCreate
+      });
+      return;
+    }
+
+    if (modalMode === 'edit' && selectedSection) {
+      const prevTeacherId = selectedSection.sectionTeacherId ? String(selectedSection.sectionTeacherId) : '';
+      const nextTeacherId = formData.sectionTeacherId ? String(formData.sectionTeacherId) : '';
+      if (prevTeacherId !== nextTeacherId) {
+        const action = !prevTeacherId && nextTeacherId
+          ? 'SECTION_TEACHER_ASSIGN'
+          : prevTeacherId && nextTeacherId
+            ? 'SECTION_TEACHER_CHANGE'
+            : 'SECTION_TEACHER_REMOVE';
+        const nextTeacherName = teachers.find((t) => String(t.employeeId) === nextTeacherId)?.fullName;
+        const label = nextTeacherName ? `${scopeName} -> ${nextTeacherName}` : scopeName;
+        setConfirmModal({
+          isOpen: true,
+          action,
+          targetRecordId: selectedSection._id,
+          targetLabel: label,
+          onConfirmWithCode: executeEdit
+        });
+        return;
+      }
+    }
+
+    setFormSubmitting(true);
     try {
       if (modalMode === 'create') {
-        const res = await api.post('/admin/sections', formData);
-        if (res.success) {
-          setAlert({
-            type: 'success',
-            message: `Section '${res.section.sectionName}' created successfully. Class capacity updated.`
-          });
-          setModalMode(null);
-          fetchSections(1);
-        }
+        await executeCreate();
       } else if (modalMode === 'edit') {
-        const res = await api.put(`/admin/sections/${selectedSection._id}`, formData);
-        if (res.success) {
-          setAlert({
-            type: 'success',
-            message: `Section '${res.section.sectionName}' updated successfully.`
-          });
-          setModalMode(null);
-          fetchSections(pagination.currentPage);
-        }
+        await executeEdit();
       }
     } catch (err) {
       setFormError(err.message);
@@ -156,14 +222,32 @@ const SectionManagementPage = () => {
     }
   };
 
+  const executeToggleStatus = async (s, newStatus, confirmationCode = '') => {
+    const res = await api.patch(`/admin/sections/${s._id}/status`, {
+      status: newStatus,
+      confirmationCode: confirmationCode || undefined
+    });
+    if (res.success) {
+      setEmailFailures(res.emailFailures || []);
+      setAlert({ type: 'success', message: res.message });
+      fetchSections(pagination.currentPage);
+    }
+  };
+
   const handleToggleStatus = async (s) => {
     const newStatus = s.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
+    if (newStatus === 'INACTIVE') {
+      setConfirmModal({
+        isOpen: true,
+        action: 'DEACTIVATE_SECTION',
+        targetRecordId: s._id,
+        targetLabel: `${s.className} - ${s.sectionName} (${s.sectionCode})`,
+        onConfirmWithCode: (code) => executeToggleStatus(s, newStatus, code)
+      });
+      return;
+    }
     try {
-      const res = await api.patch(`/admin/sections/${s._id}/status`, { status: newStatus });
-      if (res.success) {
-        setAlert({ type: 'success', message: res.message });
-        fetchSections(pagination.currentPage);
-      }
+      await executeToggleStatus(s, newStatus);
     } catch (err) {
       setAlert({ type: 'error', message: err.message });
     }
@@ -286,6 +370,11 @@ const SectionManagementPage = () => {
             </button>
           </div>
         )}
+
+        <FailedEmailRetryBanner
+          failures={emailFailures}
+          onResolved={(id) => setEmailFailures((prev) => prev.filter((f) => (f.failureId || f._id) !== id))}
+        />
 
         <AdminSearchBar
           search={search}
@@ -457,6 +546,16 @@ const SectionManagementPage = () => {
             </div>
           </form>
         </AdminModal>
+
+        <ConfirmationCodeModal
+          isOpen={confirmModal.isOpen}
+          onClose={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
+          action={confirmModal.action}
+          recordType="SECTION"
+          targetRecordId={confirmModal.targetRecordId}
+          targetLabel={confirmModal.targetLabel}
+          onVerify={(code) => confirmModal.onConfirmWithCode?.(code)}
+        />
       </div>
     </DashboardLayout>
   );

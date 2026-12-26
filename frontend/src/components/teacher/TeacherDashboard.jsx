@@ -53,6 +53,16 @@ const TeacherDashboard = () => {
 
   const cards = data?.summaryCards || {};
   const isClassTeacher = !!data?.access?.hasClassTeacherAssignments;
+  const classTeacherClasses = data?.access?.classTeacherClasses || [];
+  const sectionTeacherSections = data?.access?.sectionTeacherSections || [];
+  const teachingAssignments = data?.teachingAssignments || [];
+  const hasNoAssignments =
+    !loading &&
+    !!data &&
+    classTeacherClasses.length === 0 &&
+    sectionTeacherSections.length === 0 &&
+    (data?.classTeacherSections || []).length === 0 &&
+    teachingAssignments.length === 0;
 
   const summaryCardList = [
     {
@@ -220,7 +230,11 @@ const TeacherDashboard = () => {
           )}
         </div>
 
-        {(data?.pendingTasks || []).length === 0 ? (
+        {hasNoAssignments ? (
+          <div className="p-5 text-center bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium text-slate-600">
+            No classes or subjects are assigned to you yet. Once the administrator assigns a class, section, or subject, your marks-entry tasks will appear here.
+          </div>
+        ) : (data?.pendingTasks || []).length === 0 ? (
           <div className="p-5 text-center bg-emerald-50/50 border border-emerald-200 rounded-xl text-xs font-medium text-emerald-800">
             All open assigned marks-entry tasks are currently submitted or completed.
           </div>
@@ -258,12 +272,12 @@ const TeacherDashboard = () => {
 
       {/* Main Content Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* A. My Teaching Assignments */}
+        {/* A. My Assigned Classes, Sections & Subjects */}
         <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-2xs p-5 space-y-4">
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <div className="flex items-center space-x-2">
               <Layers className="w-5 h-5 text-emerald-600" />
-              <h2 className="text-base font-bold text-slate-900">My Teaching Assignments</h2>
+              <h2 className="text-base font-bold text-slate-900">My Assigned Classes, Sections &amp; Subjects</h2>
             </div>
             <Link
               to="/teacher/my-classes"
@@ -275,22 +289,25 @@ const TeacherDashboard = () => {
 
           {loading ? (
             <p className="text-xs text-slate-500 py-6 text-center">Loading assignments...</p>
-          ) : (data?.teachingAssignments || []).length === 0 && (data?.classTeacherSections || []).length === 0 ? (
-            <div className="p-6 text-center bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-500">
-              No teaching or class-teacher assignments found for the selected academic year.
+          ) : hasNoAssignments ? (
+            <div className="p-6 text-center bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-600 font-medium">
+              No classes or subjects are assigned to you yet.
             </div>
           ) : (
             <div className="space-y-2.5">
-              {(data?.classTeacherSections || []).map((sec) => (
+              {classTeacherClasses.map((cls) => (
                 <div
-                  key={`ct-${sec._id}`}
+                  key={`ct-class-${cls._id}`}
                   className="p-3 rounded-xl bg-purple-50/60 border border-purple-200 flex items-center justify-between text-xs"
                 >
                   <div>
                     <p className="font-bold text-slate-900">
-                      {sec.className} - {sec.sectionName}
+                      {cls.className}{' '}
+                      <span className="font-mono text-[10px] text-slate-500">({cls.classCode})</span>
                     </p>
-                    <p className="text-purple-700 font-medium mt-0.5">Class Teacher Responsibility</p>
+                    <p className="text-purple-700 font-medium mt-0.5">
+                      Class Teacher &bull; Oversees all sections of {cls.className}
+                    </p>
                   </div>
                   <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-purple-100 text-purple-800 border border-purple-200">
                     CLASS TEACHER
@@ -298,7 +315,24 @@ const TeacherDashboard = () => {
                 </div>
               ))}
 
-              {(data?.teachingAssignments || []).map((a) => (
+              {sectionTeacherSections.map((sec) => (
+                <div
+                  key={`st-sec-${sec._id}`}
+                  className="p-3 rounded-xl bg-indigo-50/60 border border-indigo-200 flex items-center justify-between text-xs"
+                >
+                  <div>
+                    <p className="font-bold text-slate-900">
+                      {sec.className} - {sec.sectionName}
+                    </p>
+                    <p className="text-indigo-700 font-medium mt-0.5">Section Teacher Responsibility</p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200">
+                    SECTION TEACHER
+                  </span>
+                </div>
+              ))}
+
+              {teachingAssignments.map((a) => (
                 <div
                   key={a._id}
                   className="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between text-xs"

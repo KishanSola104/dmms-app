@@ -3,6 +3,8 @@ import DashboardLayout from '../../components/DashboardLayout';
 import AdminDataTable from '../../components/admin/AdminDataTable';
 import AdminModal from '../../components/admin/AdminModal';
 import StatusBadge from '../../components/admin/StatusBadge';
+import WorkflowHistoryTimeline from '../../components/WorkflowHistoryTimeline';
+import ConfirmActionModal from '../../components/ConfirmActionModal';
 import { useAcademicYear } from '../../context/AcademicYearContext';
 import api from '../../services/api';
 import axios from 'axios';
@@ -34,11 +36,13 @@ const TeacherExaminationResultsPage = () => {
   const [selectedExamId, setSelectedExamId] = useState('');
 
   const [readiness, setReadiness] = useState({ isReady: false, pendingItems: [] });
+  const [workflowHistory, setWorkflowHistory] = useState([]);
   const [results, setResults] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState({ type: '', message: '' });
+  const [submitConfirmOpen, setSubmitConfirmOpen] = useState(false);
 
   // Detail & Remark Modal
   const [selectedResult, setSelectedResult] = useState(null);
@@ -79,6 +83,7 @@ const TeacherExaminationResultsPage = () => {
           setSelectedExamId(res.selectedExamination._id);
         }
         setReadiness(res.readiness || { isReady: false, pendingItems: [] });
+        setWorkflowHistory(res.workflowHistory || []);
         setResults(res.results || []);
       }
     } catch (err) {
@@ -116,11 +121,13 @@ const TeacherExaminationResultsPage = () => {
     }
   };
 
-  const handleSubmitToHeadTeacher = async () => {
+  const handleSubmitToClassTeacher = () => {
     if (!activeSection || !selectedExamId) return;
-    if (!window.confirm('Submit generated examination results to the Head Teacher for review and approval?')) {
-      return;
-    }
+    setSubmitConfirmOpen(true);
+  };
+
+  const confirmSubmitToClassTeacher = async () => {
+    if (!activeSection || !selectedExamId) return;
     setBusy(true);
     setFeedback({ type: '', message: '' });
     try {
@@ -132,6 +139,7 @@ const TeacherExaminationResultsPage = () => {
       });
       if (res.success) {
         setFeedback({ type: 'success', message: res.message });
+        setSubmitConfirmOpen(false);
         await fetchResultsContext();
       }
     } catch (err) {
@@ -227,9 +235,18 @@ const TeacherExaminationResultsPage = () => {
   };
 
   const anyLocked = results.some(r =>
-    ['SUBMITTED_TO_HEAD_TEACHER', 'UNDER_REVIEW', 'APPROVED', 'PUBLISHED'].includes(r.status)
+    [
+      'SUBMITTED_TO_CLASS_TEACHER',
+      'RETURNED_TO_CLASS_TEACHER',
+      'SUBMITTED_TO_HEAD_TEACHER',
+      'UNDER_REVIEW',
+      'RETURNED_TO_HEAD_TEACHER',
+      'SUBMITTED_TO_ADMIN',
+      'APPROVED',
+      'PUBLISHED'
+    ].includes(r.status)
   );
-  const returnedItem = results.find(r => r.status === 'RETURNED');
+  const returnedItem = results.find(r => ['RETURNED_TO_SECTION_TEACHER', 'RETURNED'].includes(r.status));
 
   const columns = [
     {
@@ -323,11 +340,11 @@ const TeacherExaminationResultsPage = () => {
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between pb-5 border-b border-slate-200 gap-4">
           <div>
             <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider bg-purple-100 text-purple-800 rounded">
-              Class Teacher Only
+              Step 2 • Section Teacher
             </span>
-            <h1 className="text-2xl font-bold text-slate-900 tracking-tight mt-1">Examination Results</h1>
+            <h1 className="text-2xl font-bold text-slate-900 tracking-tight mt-1">Section Examination Marksheets</h1>
             <p className="mt-1 text-sm text-slate-500">
-              Generate individual term examination results after verification, manage term-wise remarks, preview A4 result cards, and submit to the Head Teacher.
+              Generate section examination marksheets after all subjects are verified, manage remarks, preview A4 cards, and submit to the Class Teacher.
             </p>
           </div>
           <button
@@ -422,8 +439,8 @@ const TeacherExaminationResultsPage = () => {
               <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 flex items-start space-x-3 text-rose-900 text-xs">
                 <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
                 <div>
-                  <p className="font-bold">Examination Results Returned by Head Teacher for Correction</p>
-                  <p className="mt-0.5">Reason: {returnedItem.returnReason || 'Please review and resubmit.'}</p>
+                  <p className="font-bold">Section Marksheet Sent Back by Class Teacher for Correction</p>
+                  <p className="mt-0.5">Reason: {returnedItem.returnReason || 'Please review and resubmit to Class Teacher.'}</p>
                 </div>
               </div>
             )}
@@ -475,11 +492,11 @@ const TeacherExaminationResultsPage = () => {
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={handleSubmitToHeadTeacher}
+                      onClick={handleSubmitToClassTeacher}
                       className="inline-flex items-center px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 rounded-lg shadow-xs"
                     >
                       <Send className="w-3.5 h-3.5 mr-1.5" />
-                      Submit to Head Teacher
+                      Submit to Class Teacher
                     </button>
                   )}
                 </div>
@@ -490,8 +507,10 @@ const TeacherExaminationResultsPage = () => {
               columns={columns}
               data={results}
               loading={loading}
-              emptyMessage="No examination results generated for this class and examination yet."
+              emptyMessage="No section examination marksheets generated yet."
             />
+
+            <WorkflowHistoryTimeline history={workflowHistory} />
           </>
         )}
 
@@ -681,6 +700,18 @@ const TeacherExaminationResultsPage = () => {
             </div>
           )}
         </AdminModal>
+
+        <ConfirmActionModal
+          isOpen={submitConfirmOpen}
+          onClose={() => setSubmitConfirmOpen(false)}
+          onConfirm={confirmSubmitToClassTeacher}
+          title="Submit Section Marksheet to Class Teacher"
+          message={`Submit examination marksheets for ${activeSection?.className || ''} Section ${activeSection?.sectionCode || ''} to the Class Teacher?`}
+          details={['Marks become locked unless sent back by the Class Teacher.', 'The Class Teacher will be notified immediately.']}
+          confirmLabel="Submit to Class Teacher"
+          tone="primary"
+          loading={busy}
+        />
       </div>
     </DashboardLayout>
   );

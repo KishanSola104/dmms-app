@@ -5,6 +5,9 @@ const ExaminationInfo = require('../models/examinationInfo.model');
 const ExaminationClassInfo = require('../models/examinationClassInfo.model');
 const ClassSubjectInfo = require('../models/classSubjectInfo.model');
 const ClassInfo = require('../models/classInfo.model');
+const MarksEntryInfo = require('../models/marksEntryInfo.model');
+const MarksSubmissionInfo = require('../models/marksSubmissionInfo.model');
+const { createValidationError } = require('../utils/validation');
 
 class ExaminationSubjectService {
   /**
@@ -12,7 +15,10 @@ class ExaminationSubjectService {
    */
   static async getClassSubjectsForExam(schoolId, examinationId, classId) {
     if (!examinationId || !classId) {
-      throw new Error('Examination ID and Class ID are required.');
+      throw createValidationError('Examination ID and Class ID are required.', null, 400);
+    }
+    if (!mongoose.Types.ObjectId.isValid(examinationId) || !mongoose.Types.ObjectId.isValid(classId)) {
+      throw createValidationError('Invalid Examination ID or Class ID.', null, 400);
     }
 
     // 1. Verify examination exists for school
@@ -139,7 +145,14 @@ class ExaminationSubjectService {
    */
   static async configureSubjectMarks(schoolId, schoolRef, { examinationId, classId, subjectId, components }) {
     if (!examinationId || !classId || !subjectId) {
-      throw new Error('Examination ID, Class ID, and Subject ID are required.');
+      throw createValidationError('Examination ID, Class ID, and Subject ID are required.', null, 400);
+    }
+    if (
+      !mongoose.Types.ObjectId.isValid(examinationId) ||
+      !mongoose.Types.ObjectId.isValid(classId) ||
+      !mongoose.Types.ObjectId.isValid(subjectId)
+    ) {
+      throw createValidationError('Invalid Examination, Class, or Subject ID.', null, 400);
     }
 
     // 1. Verify Examination
@@ -283,6 +296,13 @@ class ExaminationSubjectService {
    * 3. Get single subject configuration
    */
   static async getSubjectConfiguration(schoolId, examinationId, classId, subjectId) {
+    if (
+      !mongoose.Types.ObjectId.isValid(examinationId) ||
+      !mongoose.Types.ObjectId.isValid(classId) ||
+      !mongoose.Types.ObjectId.isValid(subjectId)
+    ) {
+      throw createValidationError('Invalid Examination, Class, or Subject ID.', null, 400);
+    }
     const examSubject = await ExaminationSubjectInfo.findOne({
       schoolId,
       examinationRef: examinationId,
@@ -310,15 +330,45 @@ class ExaminationSubjectService {
    * 4. Remove / Reset subject marks configuration
    */
   static async removeSubjectConfiguration(schoolId, examinationSubjectId) {
+    if (!mongoose.Types.ObjectId.isValid(examinationSubjectId)) {
+      throw createValidationError('Invalid subject configuration ID.', null, 400);
+    }
     const examSubject = await ExaminationSubjectInfo.findOne({
       _id: examinationSubjectId,
       schoolId
     });
 
     if (!examSubject) {
-      const err = new Error('Subject configuration not found.');
-      err.statusCode = 404;
-      throw err;
+      throw createValidationError('Subject configuration not found.', null, 404);
+    }
+
+    const hasMarksEntries = await MarksEntryInfo.exists({
+      schoolId,
+      examinationRef: examSubject.examinationRef,
+      classRef: examSubject.classRef,
+      subjectRef: examSubject.subjectRef,
+      $or: [
+        { totalMarksObtained: { $ne: null } },
+        { grade: { $nin: [null, ''] } },
+        { isAbsent: true }
+      ]
+    });
+    const hasNonEmptySubmission = await MarksSubmissionInfo.exists({
+      schoolId,
+      examinationRef: examSubject.examinationRef,
+      classRef: examSubject.classRef,
+      subjectRef: examSubject.subjectRef,
+      $or: [
+        { enteredCount: { $gt: 0 } },
+        { status: { $in: ['SUBMITTED', 'VERIFIED'] } }
+      ]
+    });
+    if (hasMarksEntries || hasNonEmptySubmission) {
+      throw createValidationError(
+        'Cannot remove subject marks configuration because marks entries or submissions already exist for this subject.',
+        null,
+        400
+      );
     }
 
     // Remove components
@@ -333,8 +383,15 @@ class ExaminationSubjectService {
    * 5. Copy configuration from one class to another for the same examination
    */
   static async copyClassConfiguration(schoolId, schoolRef, examinationId, sourceClassId, targetClassId) {
+    if (
+      !mongoose.Types.ObjectId.isValid(examinationId) ||
+      !mongoose.Types.ObjectId.isValid(sourceClassId) ||
+      !mongoose.Types.ObjectId.isValid(targetClassId)
+    ) {
+      throw createValidationError('Invalid Examination, Source Class, or Target Class ID.', null, 400);
+    }
     if (sourceClassId.toString() === targetClassId.toString()) {
-      throw new Error('Source class and target class cannot be the same.');
+      throw createValidationError('Source class and target class cannot be the same.', null, 400);
     }
 
     // Verify target class is assigned to this exam
@@ -345,7 +402,7 @@ class ExaminationSubjectService {
       status: 'ACTIVE'
     });
     if (!targetExamClass) {
-      throw new Error('Target class is not assigned to this examination.');
+      throw createValidationError('Target class is not assigned to this examination.', null, 400);
     }
 
     // Get source configurations
@@ -357,7 +414,7 @@ class ExaminationSubjectService {
     }).lean();
 
     if (sourceConfigs.length === 0) {
-      throw new Error('Source class has no configured subjects to copy.');
+      throw createValidationError('Source class has no configured subjects to copy.', null, 400);
     }
 
     let copiedCount = 0;

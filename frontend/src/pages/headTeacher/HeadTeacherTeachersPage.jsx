@@ -232,7 +232,7 @@ const HeadTeacherTeachersPage = () => {
           <div>
             <div className="flex items-center space-x-2">
               <span className="text-xs font-bold uppercase tracking-wider text-purple-600 bg-purple-50 px-2 py-0.5 rounded border border-purple-200">
-                Module 1 &bull; Academic Overview
+                Academic Overview
               </span>
             </div>
             <h1 className="text-2xl font-bold text-slate-900 tracking-tight mt-1">
@@ -245,7 +245,7 @@ const HeadTeacherTeachersPage = () => {
 
           <div className="flex items-center space-x-2 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-lg text-xs text-slate-600 shrink-0">
             <Calendar className="w-3.5 h-3.5 text-purple-600" />
-            <span>Active Session: <strong>{selectedYear?.yearCode || 'N/A'}</strong></span>
+            <span>Academic Session: <strong>{selectedYear?.yearCode || 'N/A'}</strong>{selectedYear?.isCurrent ? ' (Active)' : ''}</span>
           </div>
         </div>
 

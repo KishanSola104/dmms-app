@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import Header from '../components/Header';
 import Footer from '../components/Footer';
+import PasswordInput from '../components/PasswordInput';
 import { useSchoolAuth } from '../context/SchoolAuthContext';
 import { useBackendHealth } from '../context/BackendHealthContext';
 import api from '../services/api';
@@ -144,20 +145,19 @@ const SchoolLoginPage = () => {
                     Forgot Password?
                   </button>
                 </div>
-                <div className="relative">
-                  <input
-                    type="password"
-                    value={password}
-                    onChange={(e) => {
-                      setPassword(e.target.value);
-                      setErrorMessage('');
-                    }}
-                    placeholder="••••••••••"
-                    className="w-full pl-9 pr-3.5 py-2.5 text-sm rounded-lg border border-slate-300 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-hidden transition-all"
-                    required
-                  />
-                  <KeyRound className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-                </div>
+                <PasswordInput
+                  id="school-login-password"
+                  name="password"
+                  value={password}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    setErrorMessage('');
+                  }}
+                  placeholder="••••••••••"
+                  autoComplete="current-password"
+                  leftIcon={<KeyRound className="w-4 h-4" />}
+                  required
+                />
               </div>
 
               {/* Submit Button */}

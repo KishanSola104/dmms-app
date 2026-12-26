@@ -1,5 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import DashboardLayout from '../components/DashboardLayout';
+import FieldError from '../components/FieldError';
+import { validatePersonName, validateMobileNumber } from '../utils/validation';
 import { useUserAuth } from '../context/UserAuthContext';
 import api from '../services/api';
 import {
@@ -33,6 +35,18 @@ const ProfilePage = () => {
   const [mobileNumber, setMobileNumber] = useState('');
   const [address, setAddress] = useState('');
   const [qualification, setQualification] = useState('');
+  const [fieldErrors, setFieldErrors] = useState({});
+
+  const profileIssues = useMemo(() => {
+    const errs = {};
+    const nameRes = validatePersonName(fullName, 'Full name');
+    if (!nameRes.valid) errs.fullName = nameRes.message;
+    const mobRes = validateMobileNumber(mobileNumber, 'Mobile number');
+    if (!mobRes.valid) errs.mobileNumber = mobRes.message;
+    return errs;
+  }, [fullName, mobileNumber]);
+
+  const isProfileValid = Object.keys(profileIssues).length === 0;
 
   const fileInputRef = useRef(null);
   const sigInputRef = useRef(null);
@@ -61,36 +75,37 @@ const ProfilePage = () => {
 
   const handleUpdateProfile = async (e) => {
     e.preventDefault();
+    if (saveLoading) return;
     setErrorMessage('');
     setSuccessMessage('');
 
-    if (!fullName.trim() || !mobileNumber.trim()) {
-      setErrorMessage('Full Name and Mobile Number are required.');
+    if (!isProfileValid) {
+      setFieldErrors(profileIssues);
+      setErrorMessage(Object.values(profileIssues)[0]);
       return;
     }
 
-    const phoneRegex = /^[0-9+\-\s()]{7,15}$/;
-    if (!phoneRegex.test(mobileNumber.trim())) {
-      setErrorMessage('Please enter a valid mobile number.');
-      return;
-    }
+    const cleanName = validatePersonName(fullName).value;
+    const cleanMobile = validateMobileNumber(mobileNumber).value;
 
     setSaveLoading(true);
     try {
       const res = await api.put('/profile/update', {
-        fullName: fullName.trim(),
-        mobileNumber: mobileNumber.trim(),
+        fullName: cleanName,
+        mobileNumber: cleanMobile,
         address: address.trim(),
         qualification: qualification.trim()
       });
 
       if (res.success) {
         setSuccessMessage('Profile details updated successfully.');
-        updateUser({ fullName: fullName.trim() });
+        updateUser({ fullName: cleanName });
+        setFullName(cleanName);
+        setMobileNumber(cleanMobile);
         setProfile(prev => ({
           ...prev,
-          fullName: fullName.trim(),
-          mobileNumber: mobileNumber.trim(),
+          fullName: cleanName,
+          mobileNumber: cleanMobile,
           address: address.trim(),
           qualification: qualification.trim()
         }));
@@ -329,10 +344,24 @@ const ProfilePage = () => {
                     <input
                       type="text"
                       value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 focus:ring-2 focus:ring-blue-500 outline-hidden"
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setFullName(v);
+                        if (fieldErrors.fullName) {
+                          const r = validatePersonName(v, 'Full name');
+                          setFieldErrors((p) => ({ ...p, fullName: r.valid ? '' : r.message }));
+                        }
+                      }}
+                      onBlur={(e) => {
+                        const r = validatePersonName(e.target.value, 'Full name');
+                        setFieldErrors((p) => ({ ...p, fullName: r.valid ? '' : r.message }));
+                      }}
+                      className={`w-full px-3.5 py-2.5 text-sm rounded-lg border focus:ring-2 focus:ring-blue-500 outline-hidden ${
+                        fieldErrors.fullName ? 'border-rose-400' : 'border-slate-300'
+                      }`}
                       required
                     />
+                    <FieldError message={fieldErrors.fullName} />
                   </div>
 
                   {/* Registered Email (Read-only as per standard auth) */}
@@ -360,12 +389,26 @@ const ProfilePage = () => {
                       <input
                         type="tel"
                         value={mobileNumber}
-                        onChange={(e) => setMobileNumber(e.target.value)}
-                        className="w-full pl-9 pr-3.5 py-2.5 text-sm rounded-lg border border-slate-300 focus:ring-2 focus:ring-blue-500 outline-hidden"
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setMobileNumber(v);
+                          if (fieldErrors.mobileNumber) {
+                            const r = validateMobileNumber(v, 'Mobile number');
+                            setFieldErrors((p) => ({ ...p, mobileNumber: r.valid ? '' : r.message }));
+                          }
+                        }}
+                        onBlur={(e) => {
+                          const r = validateMobileNumber(e.target.value, 'Mobile number');
+                          setFieldErrors((p) => ({ ...p, mobileNumber: r.valid ? '' : r.message }));
+                        }}
+                        className={`w-full pl-9 pr-3.5 py-2.5 text-sm rounded-lg border focus:ring-2 focus:ring-blue-500 outline-hidden ${
+                          fieldErrors.mobileNumber ? 'border-rose-400' : 'border-slate-300'
+                        }`}
                         required
                       />
                       <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
                     </div>
+                    <FieldError message={fieldErrors.mobileNumber} />
                   </div>
 
                   {/* Designation */}
@@ -419,8 +462,8 @@ const ProfilePage = () => {
                 <div className="pt-4 border-t border-slate-100 flex justify-end">
                   <button
                     type="submit"
-                    disabled={saveLoading}
-                    className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-semibold rounded-lg shadow-sm transition-all flex items-center space-x-1.5 cursor-pointer disabled:opacity-60"
+                    disabled={saveLoading || !isProfileValid}
+                    className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-semibold rounded-lg shadow-sm transition-all flex items-center space-x-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {saveLoading ? (
                       <>

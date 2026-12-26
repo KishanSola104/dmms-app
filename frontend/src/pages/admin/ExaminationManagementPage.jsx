@@ -173,6 +173,7 @@ const ExaminationManagementPage = () => {
   // Submit Create / Edit
   const handleSubmitForm = async (e) => {
     e.preventDefault();
+    if (formSubmitting) return;
     setFormError('');
 
     if (!formData.examinationCode.trim()) {

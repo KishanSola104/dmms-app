@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { Bell, Check, CheckCheck, Clock, AlertCircle, Info, CheckCircle2 } from 'lucide-react';
 import api from '../services/api';
 
@@ -24,7 +25,12 @@ const NotificationDropdown = () => {
   useEffect(() => {
     fetchNotifications();
     const interval = setInterval(fetchNotifications, 60000); // refresh every minute
-    return () => clearInterval(interval);
+    const onUpdated = () => fetchNotifications();
+    window.addEventListener('dmms:notifications-updated', onUpdated);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('dmms:notifications-updated', onUpdated);
+    };
   }, []);
 
   // Click outside listener
@@ -152,6 +158,16 @@ const NotificationDropdown = () => {
                 </div>
               ))
             )}
+          </div>
+
+          <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 text-center">
+            <Link
+              to="/notifications"
+              onClick={() => setIsOpen(false)}
+              className="text-xs font-semibold text-blue-600 hover:text-blue-800"
+            >
+              View All Notifications
+            </Link>
           </div>
         </div>
       )}

@@ -1,7 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import DashboardLayout from '../../components/DashboardLayout';
 import AdminModal from '../../components/admin/AdminModal';
+import FieldError from '../../components/FieldError';
+import {
+  validateStudentFormFields,
+  validatePersonName,
+  validateMobileNumber,
+  validateEmailFormat
+} from '../../utils/validation';
 import { useAcademicYear } from '../../context/AcademicYearContext';
 import api from '../../services/api';
 import {
@@ -80,7 +87,47 @@ const StudentAdmissionPage = () => {
   // Submission State
   const [submitting, setSubmitting] = useState(false);
   const [alert, setAlert] = useState({ type: '', message: '' });
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [emailSuggestions, setEmailSuggestions] = useState({});
   const [successModalData, setSuccessModalData] = useState(null);
+
+  const checkOptionalEmailMx = async (key, rawEmail) => {
+    const cleaned = String(rawEmail || '').trim().toLowerCase();
+    if (!cleaned) {
+      setFieldErrors((p) => ({ ...p, [key]: '' }));
+      setEmailSuggestions((p) => ({ ...p, [key]: null }));
+      return;
+    }
+    const fmt = validateEmailFormat(cleaned, 'Email');
+    if (!fmt.valid) {
+      setFieldErrors((p) => ({ ...p, [key]: fmt.message }));
+      setEmailSuggestions((p) => ({ ...p, [key]: fmt.suggestion || null }));
+      return;
+    }
+    setEmailSuggestions((p) => ({ ...p, [key]: null }));
+    try {
+      await api.post('/school/validate-email', { email: fmt.value, checkMx: true });
+      setFieldErrors((p) => ({ ...p, [key]: '' }));
+    } catch (err) {
+      setFieldErrors((p) => ({ ...p, [key]: err.message || 'Invalid email domain.' }));
+    }
+  };
+
+  const formIssues = useMemo(() => {
+    const errs = validateStudentFormFields(formData);
+    if (formData.admissionNumberMethod === 'MANUAL' && !formData.admissionNumber.trim()) {
+      errs.admissionNumber = 'Admission number is required.';
+    }
+    if (!formData.academicYearRef) errs.academicYearRef = 'Academic year is required.';
+    if (!formData.classRef) errs.classRef = 'Class is required.';
+    if (!formData.sectionRef) errs.sectionRef = 'Section is required.';
+    Object.entries(fieldErrors).forEach(([k, v]) => {
+      if (v) errs[k] = v;
+    });
+    return errs;
+  }, [formData, fieldErrors]);
+
+  const isAdmissionFormValid = Object.keys(formIssues).length === 0;
 
   // 1. Initial Load: Academic Year and Classes
   useEffect(() => {
@@ -261,49 +308,13 @@ const StudentAdmissionPage = () => {
   // Form Submit
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (submitting) return;
     setAlert({ type: '', message: '' });
 
-    // Client-side validation
-    if (!formData.firstName.trim()) {
-      setAlert({ type: 'error', message: 'First name is required.' });
+    if (!isAdmissionFormValid) {
+      setFieldErrors(formIssues);
+      setAlert({ type: 'error', message: Object.values(formIssues)[0] });
       return;
-    }
-    if (!formData.lastName.trim()) {
-      setAlert({ type: 'error', message: 'Last name is required.' });
-      return;
-    }
-    if (!formData.dateOfBirth) {
-      setAlert({ type: 'error', message: 'Date of birth is required.' });
-      return;
-    }
-    if (formData.admissionNumberMethod === 'MANUAL' && !formData.admissionNumber.trim()) {
-      setAlert({ type: 'error', message: 'Please enter a manual admission number or select Auto-generate.' });
-      return;
-    }
-    if (!formData.academicYearRef) {
-      setAlert({ type: 'error', message: 'Please select an academic year.' });
-      return;
-    }
-    if (!formData.classRef) {
-      setAlert({ type: 'error', message: 'Please select a class.' });
-      return;
-    }
-    if (!formData.sectionRef) {
-      setAlert({ type: 'error', message: 'Please select a section.' });
-      return;
-    }
-
-    // Guardian validation
-    for (let i = 0; i < formData.guardianDetails.length; i++) {
-      const g = formData.guardianDetails[i];
-      if (!g.fullName.trim()) {
-        setAlert({ type: 'error', message: `Guardian #${i + 1} full name is required.` });
-        return;
-      }
-      if (!g.mobileNumber.trim()) {
-        setAlert({ type: 'error', message: `Guardian #${i + 1} mobile number is required.` });
-        return;
-      }
     }
 
     setSubmitting(true);
@@ -311,17 +322,22 @@ const StudentAdmissionPage = () => {
       const payload = {
         admissionNumberMethod: formData.admissionNumberMethod,
         admissionNumber: formData.admissionNumberMethod === 'MANUAL' ? formData.admissionNumber.trim() : undefined,
-        firstName: formData.firstName.trim(),
-        middleName: formData.middleName.trim(),
-        lastName: formData.lastName.trim(),
+        firstName: validatePersonName(formData.firstName).value,
+        middleName: formData.middleName.trim() ? validatePersonName(formData.middleName).value : '',
+        lastName: validatePersonName(formData.lastName).value,
         dateOfBirth: formData.dateOfBirth,
         gender: formData.gender,
         profilePhotoUrl: formData.profilePhotoUrl,
         contact: {
-          phone: formData.phone.trim(),
-          email: formData.email.trim()
+          phone: formData.phone.trim() ? validateMobileNumber(formData.phone).value : '',
+          email: formData.email.trim().toLowerCase()
         },
-        guardianDetails: formData.guardianDetails,
+        guardianDetails: formData.guardianDetails.map((g) => ({
+          ...g,
+          fullName: validatePersonName(g.fullName).value,
+          mobileNumber: validateMobileNumber(g.mobileNumber).value,
+          email: (g.email || '').trim().toLowerCase()
+        })),
         academicYearRef: formData.academicYearRef,
         classRef: formData.classRef,
         sectionRef: formData.sectionRef,
@@ -413,7 +429,7 @@ const StudentAdmissionPage = () => {
           <div className="flex items-center space-x-2">
             <span className="px-3 py-1 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-semibold rounded-full flex items-center">
               <Sparkles className="w-3.5 h-3.5 mr-1.5" />
-              Module 4 – Phase 1
+              New Student Admission
             </span>
           </div>
         </div>
@@ -547,10 +563,24 @@ const StudentAdmissionPage = () => {
                     type="text"
                     placeholder="e.g. Aarav"
                     value={formData.firstName}
-                    onChange={(e) => setFormData({ ...formData, firstName: e.target.value })}
-                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setFormData({ ...formData, firstName: v });
+                      if (fieldErrors.firstName) {
+                        const r = validatePersonName(v, 'First name');
+                        setFieldErrors((p) => ({ ...p, firstName: r.valid ? '' : r.message }));
+                      }
+                    }}
+                    onBlur={(e) => {
+                      const r = validatePersonName(e.target.value, 'First name');
+                      setFieldErrors((p) => ({ ...p, firstName: r.valid ? '' : r.message }));
+                    }}
+                    className={`w-full bg-slate-900 border rounded-lg px-3 py-2 text-xs text-white focus:outline-none ${
+                      fieldErrors.firstName ? 'border-rose-500' : 'border-slate-700 focus:border-blue-500'
+                    }`}
                     required
                   />
+                  <FieldError message={fieldErrors.firstName} />
                 </div>
 
                 <div>
@@ -559,9 +589,23 @@ const StudentAdmissionPage = () => {
                     type="text"
                     placeholder="Optional"
                     value={formData.middleName}
-                    onChange={(e) => setFormData({ ...formData, middleName: e.target.value })}
-                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setFormData({ ...formData, middleName: v });
+                      if (fieldErrors.middleName) {
+                        const r = v.trim() ? validatePersonName(v, 'Middle name') : { valid: true, message: '' };
+                        setFieldErrors((p) => ({ ...p, middleName: r.valid ? '' : r.message }));
+                      }
+                    }}
+                    onBlur={(e) => {
+                      const r = e.target.value.trim() ? validatePersonName(e.target.value, 'Middle name') : { valid: true, message: '' };
+                      setFieldErrors((p) => ({ ...p, middleName: r.valid ? '' : r.message }));
+                    }}
+                    className={`w-full bg-slate-900 border rounded-lg px-3 py-2 text-xs text-white focus:outline-none ${
+                      fieldErrors.middleName ? 'border-rose-500' : 'border-slate-700 focus:border-blue-500'
+                    }`}
                   />
+                  <FieldError message={fieldErrors.middleName} />
                 </div>
 
                 <div>
@@ -572,10 +616,24 @@ const StudentAdmissionPage = () => {
                     type="text"
                     placeholder="e.g. Sharma"
                     value={formData.lastName}
-                    onChange={(e) => setFormData({ ...formData, lastName: e.target.value })}
-                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setFormData({ ...formData, lastName: v });
+                      if (fieldErrors.lastName) {
+                        const r = validatePersonName(v, 'Last name');
+                        setFieldErrors((p) => ({ ...p, lastName: r.valid ? '' : r.message }));
+                      }
+                    }}
+                    onBlur={(e) => {
+                      const r = validatePersonName(e.target.value, 'Last name');
+                      setFieldErrors((p) => ({ ...p, lastName: r.valid ? '' : r.message }));
+                    }}
+                    className={`w-full bg-slate-900 border rounded-lg px-3 py-2 text-xs text-white focus:outline-none ${
+                      fieldErrors.lastName ? 'border-rose-500' : 'border-slate-700 focus:border-blue-500'
+                    }`}
                     required
                   />
+                  <FieldError message={fieldErrors.lastName} />
                 </div>
 
                 <div>
@@ -589,6 +647,7 @@ const StudentAdmissionPage = () => {
                     className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500 [color-scheme:dark]"
                     required
                   />
+                  <FieldError message={fieldErrors.dateOfBirth} />
                 </div>
 
                 <div>
@@ -611,11 +670,25 @@ const StudentAdmissionPage = () => {
                   <label className="block text-xs font-semibold text-slate-300 mb-1">Student Phone</label>
                   <input
                     type="tel"
-                    placeholder="Optional 10-digit"
+                    placeholder="Optional 10-digit (6-9...)"
                     value={formData.phone}
-                    onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setFormData({ ...formData, phone: v });
+                      if (fieldErrors.phone) {
+                        const r = v.trim() ? validateMobileNumber(v, 'Student phone') : { valid: true, message: '' };
+                        setFieldErrors((p) => ({ ...p, phone: r.valid ? '' : r.message }));
+                      }
+                    }}
+                    onBlur={(e) => {
+                      const r = e.target.value.trim() ? validateMobileNumber(e.target.value, 'Student phone') : { valid: true, message: '' };
+                      setFieldErrors((p) => ({ ...p, phone: r.valid ? '' : r.message }));
+                    }}
+                    className={`w-full bg-slate-900 border rounded-lg px-3 py-2 text-xs text-white focus:outline-none ${
+                      fieldErrors.phone ? 'border-rose-500' : 'border-slate-700 focus:border-blue-500'
+                    }`}
                   />
+                  <FieldError message={fieldErrors.phone} />
                 </div>
 
                 <div className="sm:col-span-3">
@@ -624,8 +697,24 @@ const StudentAdmissionPage = () => {
                     type="email"
                     placeholder="Optional student personal email"
                     value={formData.email}
-                    onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                    className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-blue-500"
+                    onChange={(e) => {
+                      const v = e.target.value.toLowerCase();
+                      setFormData({ ...formData, email: v });
+                      setFieldErrors((p) => ({ ...p, email: '' }));
+                      setEmailSuggestions((p) => ({ ...p, email: null }));
+                    }}
+                    onBlur={(e) => checkOptionalEmailMx('email', e.target.value)}
+                    className={`w-full bg-slate-900 border rounded-lg px-3 py-2 text-xs text-white focus:outline-none ${
+                      fieldErrors.email ? 'border-rose-500' : 'border-slate-700 focus:border-blue-500'
+                    }`}
+                  />
+                  <FieldError
+                    message={fieldErrors.email}
+                    suggestion={emailSuggestions.email}
+                    onApplySuggestion={(fixed) => {
+                      setFormData({ ...formData, email: fixed });
+                      checkOptionalEmailMx('email', fixed);
+                    }}
                   />
                 </div>
               </div>
@@ -703,10 +792,24 @@ const StudentAdmissionPage = () => {
                         type="text"
                         placeholder="e.g. Rajesh Sharma"
                         value={guardian.fullName}
-                        onChange={(e) => handleUpdateGuardian(index, 'fullName', e.target.value)}
-                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-blue-500"
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          handleUpdateGuardian(index, 'fullName', v);
+                          if (fieldErrors[`guardian_${index}_fullName`]) {
+                            const r = validatePersonName(v, `Guardian #${index + 1} full name`);
+                            setFieldErrors((p) => ({ ...p, [`guardian_${index}_fullName`]: r.valid ? '' : r.message }));
+                          }
+                        }}
+                        onBlur={(e) => {
+                          const r = validatePersonName(e.target.value, `Guardian #${index + 1} full name`);
+                          setFieldErrors((p) => ({ ...p, [`guardian_${index}_fullName`]: r.valid ? '' : r.message }));
+                        }}
+                        className={`w-full bg-slate-900 border rounded-lg px-3 py-2 text-white focus:outline-none ${
+                          fieldErrors[`guardian_${index}_fullName`] ? 'border-rose-500' : 'border-slate-700 focus:border-blue-500'
+                        }`}
                         required
                       />
+                      <FieldError message={fieldErrors[`guardian_${index}_fullName`]} />
                     </div>
 
                     <div>
@@ -732,12 +835,26 @@ const StudentAdmissionPage = () => {
                       </label>
                       <input
                         type="tel"
-                        placeholder="10-digit mobile"
+                        placeholder="10-digit mobile (6-9...)"
                         value={guardian.mobileNumber}
-                        onChange={(e) => handleUpdateGuardian(index, 'mobileNumber', e.target.value)}
-                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-blue-500 font-mono"
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          handleUpdateGuardian(index, 'mobileNumber', v);
+                          if (fieldErrors[`guardian_${index}_mobileNumber`]) {
+                            const r = validateMobileNumber(v, `Guardian #${index + 1} mobile number`);
+                            setFieldErrors((p) => ({ ...p, [`guardian_${index}_mobileNumber`]: r.valid ? '' : r.message }));
+                          }
+                        }}
+                        onBlur={(e) => {
+                          const r = validateMobileNumber(e.target.value, `Guardian #${index + 1} mobile number`);
+                          setFieldErrors((p) => ({ ...p, [`guardian_${index}_mobileNumber`]: r.valid ? '' : r.message }));
+                        }}
+                        className={`w-full bg-slate-900 border rounded-lg px-3 py-2 text-white focus:outline-none font-mono ${
+                          fieldErrors[`guardian_${index}_mobileNumber`] ? 'border-rose-500' : 'border-slate-700 focus:border-blue-500'
+                        }`}
                         required
                       />
+                      <FieldError message={fieldErrors[`guardian_${index}_mobileNumber`]} />
                     </div>
 
                     <div>
@@ -746,8 +863,24 @@ const StudentAdmissionPage = () => {
                         type="email"
                         placeholder="Optional"
                         value={guardian.email}
-                        onChange={(e) => handleUpdateGuardian(index, 'email', e.target.value)}
-                        className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-white focus:outline-none focus:border-blue-500"
+                        onChange={(e) => {
+                          const v = e.target.value.toLowerCase();
+                          handleUpdateGuardian(index, 'email', v);
+                          setFieldErrors((p) => ({ ...p, [`guardian_${index}_email`]: '' }));
+                          setEmailSuggestions((p) => ({ ...p, [`guardian_${index}_email`]: null }));
+                        }}
+                        onBlur={(e) => checkOptionalEmailMx(`guardian_${index}_email`, e.target.value)}
+                        className={`w-full bg-slate-900 border rounded-lg px-3 py-2 text-white focus:outline-none ${
+                          fieldErrors[`guardian_${index}_email`] ? 'border-rose-500' : 'border-slate-700 focus:border-blue-500'
+                        }`}
+                      />
+                      <FieldError
+                        message={fieldErrors[`guardian_${index}_email`]}
+                        suggestion={emailSuggestions[`guardian_${index}_email`]}
+                        onApplySuggestion={(fixed) => {
+                          handleUpdateGuardian(index, 'email', fixed);
+                          checkOptionalEmailMx(`guardian_${index}_email`, fixed);
+                        }}
                       />
                     </div>
                   </div>
@@ -931,8 +1064,8 @@ const StudentAdmissionPage = () => {
 
             <button
               type="submit"
-              disabled={submitting}
-              className="px-6 py-2.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors flex items-center shadow-sm disabled:opacity-50"
+              disabled={submitting || !isAdmissionFormValid}
+              className="px-6 py-2.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 rounded-lg transition-colors flex items-center shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               {submitting ? (
                 <>

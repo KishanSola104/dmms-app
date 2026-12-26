@@ -5,6 +5,14 @@ const StudentEnrollmentHistoryInfo = require('../models/studentEnrollmentHistory
 const AcademicYearInfo = require('../models/academicYearInfo.model');
 const ClassInfo = require('../models/classInfo.model');
 const SectionInfo = require('../models/sectionInfo.model');
+const {
+  validatePersonName,
+  validateMobileNumber,
+  validateEmailFormat,
+  checkEmailDomainMx,
+  escapeRegex,
+  createValidationError
+} = require('../utils/validation');
 
 class StudentService {
   /**
@@ -13,7 +21,7 @@ class StudentService {
    */
   static async generateAdmissionNumber(schoolId) {
     if (!schoolId) {
-      throw new Error('School ID is required to generate admission number.');
+      throw createValidationError('School ID is required to generate admission number.', null, 400);
     }
 
     const currentYear = new Date().getFullYear();
@@ -97,16 +105,35 @@ class StudentService {
       remarks = ''
     } = data;
 
-    if (!firstName || typeof firstName !== 'string' || !firstName.trim()) {
-      const err = new Error('Student first name is required.');
-      err.statusCode = 400;
-      throw err;
+    const studentFieldErrors = {};
+    const fnCheck = validatePersonName(firstName, 'Student first name');
+    if (!fnCheck.valid) studentFieldErrors.firstName = fnCheck.message;
+    let cleanMiddleName = '';
+    if (middleName && String(middleName).trim()) {
+      const mnCheck = validatePersonName(middleName, 'Student middle name');
+      if (!mnCheck.valid) studentFieldErrors.middleName = mnCheck.message;
+      else cleanMiddleName = mnCheck.value;
     }
-    if (!lastName || typeof lastName !== 'string' || !lastName.trim()) {
-      const err = new Error('Student last name is required.');
-      err.statusCode = 400;
-      throw err;
+    const lnCheck = validatePersonName(lastName, 'Student last name');
+    if (!lnCheck.valid) studentFieldErrors.lastName = lnCheck.message;
+
+    let cleanContactPhone = '';
+    if (contact?.phone && String(contact.phone).trim()) {
+      const cpCheck = validateMobileNumber(contact.phone, 'Student phone');
+      if (!cpCheck.valid) studentFieldErrors['contact.phone'] = cpCheck.message;
+      else cleanContactPhone = cpCheck.value;
     }
+    let cleanContactEmail = '';
+    if (contact?.email && String(contact.email).trim()) {
+      const ceCheck = await checkEmailDomainMx(contact.email);
+      if (!ceCheck.valid) studentFieldErrors['contact.email'] = ceCheck.message;
+      else cleanContactEmail = ceCheck.value;
+    }
+
+    if (Object.keys(studentFieldErrors).length > 0) {
+      throw createValidationError(Object.values(studentFieldErrors)[0], studentFieldErrors, 400);
+    }
+
     if (!dateOfBirth) {
       const err = new Error('Date of birth is required.');
       err.statusCode = 400;
@@ -154,21 +181,27 @@ class StudentService {
     }
 
     let primaryFound = false;
-    const sanitizedGuardians = guardianDetails.map((g, idx) => {
-      if (!g.fullName || !g.fullName.trim()) {
-        const err = new Error(`Guardian #${idx + 1} full name is required.`);
-        err.statusCode = 400;
-        throw err;
+    const sanitizedGuardians = [];
+    for (let idx = 0; idx < guardianDetails.length; idx++) {
+      const g = guardianDetails[idx] || {};
+      const gName = validatePersonName(g.fullName, `Guardian #${idx + 1} full name`);
+      if (!gName.valid) {
+        throw createValidationError(gName.message, { [`guardianDetails.${idx}.fullName`]: gName.message }, 400);
       }
-      if (!g.relationship || !g.relationship.trim()) {
-        const err = new Error(`Guardian #${idx + 1} relationship is required.`);
-        err.statusCode = 400;
-        throw err;
+      if (!g.relationship || !String(g.relationship).trim()) {
+        throw createValidationError(`Guardian #${idx + 1} relationship is required.`, { [`guardianDetails.${idx}.relationship`]: 'Relationship is required.' }, 400);
       }
-      if (!g.mobileNumber || !g.mobileNumber.trim()) {
-        const err = new Error(`Guardian #${idx + 1} mobile number is required.`);
-        err.statusCode = 400;
-        throw err;
+      const gMobile = validateMobileNumber(g.mobileNumber, `Guardian #${idx + 1} mobile number`);
+      if (!gMobile.valid) {
+        throw createValidationError(gMobile.message, { [`guardianDetails.${idx}.mobileNumber`]: gMobile.message }, 400);
+      }
+      let cleanGEmail = '';
+      if (g.email && String(g.email).trim()) {
+        const gEmailCheck = await checkEmailDomainMx(g.email);
+        if (!gEmailCheck.valid) {
+          throw createValidationError(gEmailCheck.message, { [`guardianDetails.${idx}.email`]: gEmailCheck.message }, 400);
+        }
+        cleanGEmail = gEmailCheck.value;
       }
 
       const isPrimary = Boolean(g.isPrimaryContact);
@@ -176,14 +209,14 @@ class StudentService {
         primaryFound = true;
       }
 
-      return {
-        fullName: g.fullName.trim(),
+      sanitizedGuardians.push({
+        fullName: gName.value,
         relationship: g.relationship.trim().toUpperCase(),
-        mobileNumber: g.mobileNumber.trim(),
-        email: (g.email || '').trim().toLowerCase(),
+        mobileNumber: gMobile.value,
+        email: cleanGEmail,
         isPrimaryContact: isPrimary
-      };
-    });
+      });
+    }
 
     // If no guardian was marked primary, default the first one as primary
     if (!primaryFound && sanitizedGuardians.length > 0) {
@@ -315,15 +348,15 @@ class StudentService {
         schoolRef,
         schoolId: sId,
         admissionNumber: resolvedAdmissionNumber,
-        firstName: firstName.trim(),
-        middleName: (middleName || '').trim(),
-        lastName: lastName.trim(),
+        firstName: fnCheck.value,
+        middleName: cleanMiddleName,
+        lastName: lnCheck.value,
         dateOfBirth: dob,
         gender: upperGender,
         profilePhotoUrl: (profilePhotoUrl || '').trim(),
         contact: {
-          phone: (contact.phone || '').trim(),
-          email: (contact.email || '').trim().toLowerCase()
+          phone: cleanContactPhone,
+          email: cleanContactEmail
         },
         guardianDetails: sanitizedGuardians,
         admissionAcademicYearRef: academicYear._id,
@@ -429,6 +462,9 @@ class StudentService {
     }
 
     if (targetAyId && targetAyId !== 'ALL') {
+      if (!mongoose.Types.ObjectId.isValid(targetAyId)) {
+        throw createValidationError('Invalid Academic Year ID.', null, 400);
+      }
       // 1. Query enrollments scoped to target academic year
       const matchEnrollment = {
         schoolId: sId,
@@ -436,9 +472,15 @@ class StudentService {
       };
 
       if (classRef && classRef !== 'ALL') {
+        if (!mongoose.Types.ObjectId.isValid(classRef)) {
+          throw createValidationError('Invalid Class ID.', null, 400);
+        }
         matchEnrollment.classRef = new mongoose.Types.ObjectId(classRef);
       }
       if (sectionRef && sectionRef !== 'ALL') {
+        if (!mongoose.Types.ObjectId.isValid(sectionRef)) {
+          throw createValidationError('Invalid Section ID.', null, 400);
+        }
         matchEnrollment.sectionRef = new mongoose.Types.ObjectId(sectionRef);
       }
       if (enrollmentStatus && enrollmentStatus !== 'ALL') {
@@ -754,25 +796,31 @@ class StudentService {
     } = updateData;
 
     if (firstName !== undefined) {
-      if (!firstName || !firstName.trim()) {
-        const err = new Error('First name cannot be empty.');
-        err.statusCode = 400;
-        throw err;
+      const fnCheck = validatePersonName(firstName, 'First name');
+      if (!fnCheck.valid) {
+        throw createValidationError(fnCheck.message, { firstName: fnCheck.message }, 400);
       }
-      student.firstName = firstName.trim();
+      student.firstName = fnCheck.value;
     }
 
     if (middleName !== undefined) {
-      student.middleName = (middleName || '').trim();
+      if (middleName && String(middleName).trim()) {
+        const mnCheck = validatePersonName(middleName, 'Middle name');
+        if (!mnCheck.valid) {
+          throw createValidationError(mnCheck.message, { middleName: mnCheck.message }, 400);
+        }
+        student.middleName = mnCheck.value;
+      } else {
+        student.middleName = '';
+      }
     }
 
     if (lastName !== undefined) {
-      if (!lastName || !lastName.trim()) {
-        const err = new Error('Last name cannot be empty.');
-        err.statusCode = 400;
-        throw err;
+      const lnCheck = validatePersonName(lastName, 'Last name');
+      if (!lnCheck.valid) {
+        throw createValidationError(lnCheck.message, { lastName: lnCheck.message }, 400);
       }
-      student.lastName = lastName.trim();
+      student.lastName = lnCheck.value;
     }
 
     if (dateOfBirth !== undefined) {
@@ -800,9 +848,21 @@ class StudentService {
     }
 
     if (contact !== undefined) {
+      let cleanPhone = '';
+      let cleanEmail = '';
+      if (contact?.phone && String(contact.phone).trim()) {
+        const pCheck = validateMobileNumber(contact.phone, 'Contact phone');
+        if (!pCheck.valid) throw createValidationError(pCheck.message, { 'contact.phone': pCheck.message }, 400);
+        cleanPhone = pCheck.value;
+      }
+      if (contact?.email && String(contact.email).trim()) {
+        const eCheck = await checkEmailDomainMx(contact.email);
+        if (!eCheck.valid) throw createValidationError(eCheck.message, { 'contact.email': eCheck.message }, 400);
+        cleanEmail = eCheck.value;
+      }
       student.contact = {
-        phone: (contact?.phone || '').trim(),
-        email: (contact?.email || '').trim().toLowerCase()
+        phone: cleanPhone,
+        email: cleanEmail
       };
     }
 
@@ -814,21 +874,27 @@ class StudentService {
       }
 
       let primaryFound = false;
-      const sanitizedGuardians = guardianDetails.map((g, idx) => {
-        if (!g.fullName || !g.fullName.trim()) {
-          const err = new Error(`Guardian #${idx + 1} full name is required.`);
-          err.statusCode = 400;
-          throw err;
+      const sanitizedGuardians = [];
+      for (let idx = 0; idx < guardianDetails.length; idx++) {
+        const g = guardianDetails[idx] || {};
+        const gName = validatePersonName(g.fullName, `Guardian #${idx + 1} full name`);
+        if (!gName.valid) {
+          throw createValidationError(gName.message, { [`guardianDetails.${idx}.fullName`]: gName.message }, 400);
         }
-        if (!g.relationship || !g.relationship.trim()) {
-          const err = new Error(`Guardian #${idx + 1} relationship is required.`);
-          err.statusCode = 400;
-          throw err;
+        if (!g.relationship || !String(g.relationship).trim()) {
+          throw createValidationError(`Guardian #${idx + 1} relationship is required.`, { [`guardianDetails.${idx}.relationship`]: 'Relationship is required.' }, 400);
         }
-        if (!g.mobileNumber || !g.mobileNumber.trim()) {
-          const err = new Error(`Guardian #${idx + 1} mobile number is required.`);
-          err.statusCode = 400;
-          throw err;
+        const gMobile = validateMobileNumber(g.mobileNumber, `Guardian #${idx + 1} mobile number`);
+        if (!gMobile.valid) {
+          throw createValidationError(gMobile.message, { [`guardianDetails.${idx}.mobileNumber`]: gMobile.message }, 400);
+        }
+        let cleanGEmail = '';
+        if (g.email && String(g.email).trim()) {
+          const gEmailCheck = await checkEmailDomainMx(g.email);
+          if (!gEmailCheck.valid) {
+            throw createValidationError(gEmailCheck.message, { [`guardianDetails.${idx}.email`]: gEmailCheck.message }, 400);
+          }
+          cleanGEmail = gEmailCheck.value;
         }
 
         const isPrimary = Boolean(g.isPrimaryContact);
@@ -836,14 +902,14 @@ class StudentService {
           primaryFound = true;
         }
 
-        return {
-          fullName: g.fullName.trim(),
+        sanitizedGuardians.push({
+          fullName: gName.value,
           relationship: g.relationship.trim().toUpperCase(),
-          mobileNumber: g.mobileNumber.trim(),
-          email: (g.email || '').trim().toLowerCase(),
+          mobileNumber: gMobile.value,
+          email: cleanGEmail,
           isPrimaryContact: isPrimary
-        };
-      });
+        });
+      }
 
       if (!primaryFound && sanitizedGuardians.length > 0) {
         sanitizedGuardians[0].isPrimaryContact = true;
@@ -978,7 +1044,7 @@ class StudentService {
 
     if (search && search.trim()) {
       const q = search.trim();
-      const regex = new RegExp(q, 'i');
+      const regex = new RegExp(escapeRegex(q), 'i');
       query.$or = [
         { firstName: regex },
         { lastName: regex },

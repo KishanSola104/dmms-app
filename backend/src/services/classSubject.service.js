@@ -3,6 +3,13 @@ const ClassSubjectInfo = require('../models/classSubjectInfo.model');
 const ClassInfo = require('../models/classInfo.model');
 const SubjectInfo = require('../models/subjectInfo.model');
 const AcademicYearInfo = require('../models/academicYearInfo.model');
+const SubjectTeacherAssignmentInfo = require('../models/subjectTeacherAssignmentInfo.model');
+const ExaminationSubjectInfo = require('../models/examinationSubjectInfo.model');
+const MarksEntryInfo = require('../models/marksEntryInfo.model');
+const MarksSubmissionInfo = require('../models/marksSubmissionInfo.model');
+const UserInfo = require('../models/userInfo.model');
+const NotificationService = require('./notification.service');
+const { createValidationError } = require('../utils/validation');
 
 class ClassSubjectService {
   /**
@@ -10,7 +17,7 @@ class ClassSubjectService {
    */
   static validateAdditionalComponents(components = []) {
     if (!Array.isArray(components) || components.length === 0) {
-      throw new Error('At least one additional component is required when additional components are enabled.');
+      throw createValidationError('At least one additional component is required when additional components are enabled.', null, 400);
     }
 
     const seenNames = new Set();
@@ -22,17 +29,17 @@ class ClassSubjectService {
       const marks = Number(comp.maximumMarks);
 
       if (!name) {
-        throw new Error('Component name cannot be empty.');
+        throw createValidationError('Component name cannot be empty.', null, 400);
       }
 
       const nameLower = name.toLowerCase();
       if (seenNames.has(nameLower)) {
-        throw new Error(`Duplicate component name '${name}' found in the same subject allocation.`);
+        throw createValidationError(`Duplicate component name '${name}' found in the same subject allocation.`, null, 400);
       }
       seenNames.add(nameLower);
 
       if (isNaN(marks) || marks <= 0) {
-        throw new Error(`Maximum marks for '${name}' must be a valid positive number greater than 0.`);
+        throw createValidationError(`Maximum marks for '${name}' must be a valid positive number greater than 0.`, null, 400);
       }
 
       totalMarks += marks;
@@ -70,6 +77,10 @@ class ClassSubjectService {
       };
     }
 
+    if (!mongoose.Types.ObjectId.isValid(academicYearRef) || !mongoose.Types.ObjectId.isValid(classRef)) {
+      throw createValidationError('Invalid Academic Year or Class ID.', null, 400);
+    }
+
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.max(1, parseInt(limit, 10) || 10);
     const skip = (pageNum - 1) * limitNum;
@@ -91,22 +102,50 @@ class ClassSubjectService {
       .populate('subjectRef')
       .sort({ subjectName: 1 });
 
-    const formatted = records.map(r => ({
-      _id: r._id,
-      schoolId: r.schoolId,
-      academicYearRef: r.academicYearRef,
-      classRef: r.classRef,
-      subjectRef: r.subjectRef?._id || r.subjectRef,
-      subjectCode: r.subjectCode,
-      subjectName: r.subjectName,
-      subjectType: r.subjectType,
-      subjectTypeLabel: r.subjectType === 'ACADEMIC' ? 'Academic (Scholastic)' : 'Co-curricular (Co-Scholastic)',
-      hasAdditionalComponents: r.hasAdditionalComponents,
-      additionalComponents: r.additionalComponents || [],
-      totalAdditionalMarks: r.totalAdditionalMarks || 0,
-      status: r.status,
-      createdAt: r.createdAt
-    }));
+    // Check which allocations already have recorded student marks
+    const subjIds = records.map((r) => r.subjectRef?._id || r.subjectRef).filter(Boolean);
+    const [marksEntrySubjIds, subSubjIds] =
+      subjIds.length > 0
+        ? await Promise.all([
+            MarksEntryInfo.distinct('subjectRef', {
+              schoolId,
+              academicYearRef: new mongoose.Types.ObjectId(academicYearRef),
+              classRef: new mongoose.Types.ObjectId(classRef),
+              subjectRef: { $in: subjIds }
+            }),
+            MarksSubmissionInfo.distinct('subjectRef', {
+              schoolId,
+              academicYearRef: new mongoose.Types.ObjectId(academicYearRef),
+              classRef: new mongoose.Types.ObjectId(classRef),
+              subjectRef: { $in: subjIds },
+              $or: [{ enteredCount: { $gt: 0 } }, { status: { $in: ['SUBMITTED', 'VERIFIED'] } }]
+            })
+          ])
+        : [[], []];
+    const marksSubjSet = new Set([...marksEntrySubjIds.map(String), ...subSubjIds.map(String)]);
+
+    const formatted = records.map(r => {
+      const sIdStr = String(r.subjectRef?._id || r.subjectRef || '');
+      return {
+        _id: r._id,
+        schoolId: r.schoolId,
+        academicYearRef: r.academicYearRef,
+        classRef: r.classRef,
+        subjectRef: r.subjectRef?._id || r.subjectRef,
+        subjectCode: r.subjectCode,
+        subjectName: r.subjectName,
+        subjectType: r.subjectType,
+        subjectTypeLabel: r.subjectType === 'ACADEMIC' ? 'Academic (Scholastic)' : 'Co-curricular (Co-Scholastic)',
+        maximumMarks: r.maximumMarks ?? null,
+        passingMarks: r.passingMarks ?? null,
+        hasAdditionalComponents: r.hasAdditionalComponents,
+        additionalComponents: r.additionalComponents || [],
+        totalAdditionalMarks: r.totalAdditionalMarks || 0,
+        hasRecordedMarks: marksSubjSet.has(sIdStr),
+        status: r.status,
+        createdAt: r.createdAt
+      };
+    });
 
     let filtered = formatted;
     if (search && search.trim()) {
@@ -135,7 +174,10 @@ class ClassSubjectService {
    */
   static async getAvailableSubjectsForClass({ schoolId, academicYearRef, classRef }) {
     if (!academicYearRef || !classRef) {
-      throw new Error('Academic Year and Class are required to fetch available subjects.');
+      throw createValidationError('Academic Year and Class are required to fetch available subjects.', null, 400);
+    }
+    if (!mongoose.Types.ObjectId.isValid(academicYearRef) || !mongoose.Types.ObjectId.isValid(classRef)) {
+      throw createValidationError('Invalid Academic Year or Class ID.', null, 400);
     }
 
     // 1. Fetch all active subjects in school
@@ -186,11 +228,14 @@ class ClassSubjectService {
     allocations = []
   }) {
     if (!academicYearRef || !classRef) {
-      throw new Error('Academic Year and Class are mandatory.');
+      throw createValidationError('Academic Year and Class are mandatory.', null, 400);
+    }
+    if (!mongoose.Types.ObjectId.isValid(academicYearRef) || !mongoose.Types.ObjectId.isValid(classRef)) {
+      throw createValidationError('Invalid Academic Year or Class ID.', null, 400);
     }
 
     if (!Array.isArray(allocations) || allocations.length === 0) {
-      throw new Error('Please select at least one subject to allocate.');
+      throw createValidationError('Please select at least one subject to allocate.', null, 400);
     }
 
     // Validate Academic Year
@@ -199,7 +244,7 @@ class ClassSubjectService {
       schoolId
     });
     if (!academicYear) {
-      throw new Error('Academic Year not found or does not belong to your school.');
+      throw createValidationError('Academic Year not found or does not belong to your school.', null, 404);
     }
 
     // Validate Class
@@ -209,18 +254,18 @@ class ClassSubjectService {
       status: 'ACTIVE'
     });
     if (!classDoc) {
-      throw new Error('Selected class not found or is currently inactive.');
+      throw createValidationError('Selected class not found or is currently inactive.', null, 400);
     }
 
     // Validate unique subjectRefs in request payload
     const requestedSubjectIds = new Set();
     for (const alloc of allocations) {
-      if (!alloc.subjectRef) {
-        throw new Error('Subject reference is required for each allocation.');
+      if (!alloc.subjectRef || !mongoose.Types.ObjectId.isValid(alloc.subjectRef)) {
+        throw createValidationError('Valid Subject reference is required for each allocation.', null, 400);
       }
       const sId = alloc.subjectRef.toString();
       if (requestedSubjectIds.has(sId)) {
-        throw new Error('Duplicate subject found in allocation list.');
+        throw createValidationError('Duplicate subject found in allocation list.', null, 400);
       }
       requestedSubjectIds.add(sId);
     }
@@ -233,7 +278,7 @@ class ClassSubjectService {
     });
 
     if (subjectDocs.length !== requestedSubjectIds.size) {
-      throw new Error('One or more selected subjects were not found or are currently inactive.');
+      throw createValidationError('One or more selected subjects were not found or are currently inactive.', null, 400);
     }
 
     const subjectMap = new Map();
@@ -257,12 +302,26 @@ class ClassSubjectService {
       const existing = existingMap.get(alloc.subjectRef.toString());
 
       if (existing && existing.status === 'ACTIVE') {
-        throw new Error(`Subject '${subject.subjectName}' (${subject.subjectCode}) is already allocated to ${classDoc.className} in academic year ${academicYear.yearName}.`);
+        throw createValidationError(`Subject '${subject.subjectName}' (${subject.subjectCode}) is already allocated to ${classDoc.className} in academic year ${academicYear.yearName}.`, null, 409);
       }
 
       let hasAdditional = Boolean(alloc.hasAdditionalComponents);
       let cleanedComponents = [];
       let totalAdditionalMarks = 0;
+
+      const rawMax = alloc.maximumMarks;
+      const rawPass = alloc.passingMarks;
+      const maxNum = rawMax !== '' && rawMax !== null && rawMax !== undefined ? Number(rawMax) : null;
+      const passNum = rawPass !== '' && rawPass !== null && rawPass !== undefined ? Number(rawPass) : null;
+      if (maxNum !== null && (isNaN(maxNum) || maxNum < 1)) {
+        throw createValidationError(`Subject '${subject.subjectName}': Maximum marks must be at least 1.`);
+      }
+      if (passNum !== null && (isNaN(passNum) || passNum < 0)) {
+        throw createValidationError(`Subject '${subject.subjectName}': Passing marks cannot be negative.`);
+      }
+      if (maxNum !== null && passNum !== null && passNum > maxNum) {
+        throw createValidationError(`Subject '${subject.subjectName}': Passing marks (${passNum}) cannot exceed Maximum marks (${maxNum}).`);
+      }
 
       if (hasAdditional) {
         const validated = ClassSubjectService.validateAdditionalComponents(alloc.additionalComponents);
@@ -275,6 +334,8 @@ class ClassSubjectService {
         existing.subjectCode = subject.subjectCode;
         existing.subjectName = subject.subjectName;
         existing.subjectType = subject.subjectType;
+        existing.maximumMarks = maxNum;
+        existing.passingMarks = passNum;
         existing.hasAdditionalComponents = hasAdditional;
         existing.additionalComponents = cleanedComponents;
         existing.totalAdditionalMarks = totalAdditionalMarks;
@@ -291,6 +352,8 @@ class ClassSubjectService {
           subjectCode: subject.subjectCode,
           subjectName: subject.subjectName,
           subjectType: subject.subjectType,
+          maximumMarks: maxNum,
+          passingMarks: passNum,
           hasAdditionalComponents: hasAdditional,
           additionalComponents: cleanedComponents,
           totalAdditionalMarks,
@@ -305,11 +368,14 @@ class ClassSubjectService {
   }
 
   /**
-   * Update an existing allocation (e.g. modify additional/project components)
+   * Update an existing allocation (maxMarks, passingMarks, additional components)
+   * Blocks result-altering changes when student marks already exist and explains why.
    */
   static async updateAllocation({
     schoolId,
     allocationId,
+    maximumMarks,
+    passingMarks,
     hasAdditionalComponents,
     additionalComponents = []
   }) {
@@ -319,10 +385,36 @@ class ClassSubjectService {
     });
 
     if (!allocation) {
-      throw new Error('Subject allocation record not found.');
+      throw createValidationError('Subject allocation record not found.', null, 404);
     }
 
-    const hasAdditional = Boolean(hasAdditionalComponents);
+    const nextMax =
+      maximumMarks === undefined
+        ? allocation.maximumMarks ?? null
+        : maximumMarks !== '' && maximumMarks !== null
+          ? Number(maximumMarks)
+          : null;
+    const nextPass =
+      passingMarks === undefined
+        ? allocation.passingMarks ?? null
+        : passingMarks !== '' && passingMarks !== null
+          ? Number(passingMarks)
+          : null;
+
+    if (nextMax !== null && (isNaN(nextMax) || nextMax < 1)) {
+      throw createValidationError('Maximum marks must be a positive number (at least 1).');
+    }
+    if (nextPass !== null && (isNaN(nextPass) || nextPass < 0)) {
+      throw createValidationError('Passing marks cannot be negative.');
+    }
+    if (nextMax !== null && nextPass !== null && nextPass > nextMax) {
+      throw createValidationError(`Passing marks (${nextPass}) cannot exceed Maximum marks (${nextMax}).`);
+    }
+
+    const hasAdditional =
+      hasAdditionalComponents === undefined
+        ? Boolean(allocation.hasAdditionalComponents)
+        : Boolean(hasAdditionalComponents);
     let cleanedComponents = [];
     let totalAdditionalMarks = 0;
 
@@ -332,6 +424,44 @@ class ClassSubjectService {
       totalAdditionalMarks = validated.totalMarks;
     }
 
+    // Section 6.3: Block result-altering changes if marks already exist
+    const [hasEntries, hasSubs] = await Promise.all([
+      MarksEntryInfo.exists({
+        schoolId,
+        academicYearRef: allocation.academicYearRef,
+        classRef: allocation.classRef,
+        subjectRef: allocation.subjectRef
+      }),
+      MarksSubmissionInfo.exists({
+        schoolId,
+        academicYearRef: allocation.academicYearRef,
+        classRef: allocation.classRef,
+        subjectRef: allocation.subjectRef,
+        $or: [{ enteredCount: { $gt: 0 } }, { status: { $in: ['SUBMITTED', 'VERIFIED'] } }]
+      })
+    ]);
+
+    if (hasEntries || hasSubs) {
+      const prevMax = allocation.maximumMarks ?? null;
+      const prevPass = allocation.passingMarks ?? null;
+      const prevAddFlag = Boolean(allocation.hasAdditionalComponents);
+      const prevCompsNorm = JSON.stringify(
+        (allocation.additionalComponents || []).map((c) => ({
+          componentName: String(c.componentName || '').trim(),
+          maximumMarks: Number(c.maximumMarks)
+        }))
+      );
+      const nextCompsNorm = JSON.stringify(cleanedComponents);
+
+      if (prevMax !== nextMax || prevPass !== nextPass || prevAddFlag !== hasAdditional || prevCompsNorm !== nextCompsNorm) {
+        throw createValidationError(
+          `Cannot modify Maximum Marks, Passing Marks, or Additional Components for '${allocation.subjectName}' in this class because student marks have already been recorded. Changing them would alter saved results.`
+        );
+      }
+    }
+
+    allocation.maximumMarks = nextMax;
+    allocation.passingMarks = nextPass;
     allocation.hasAdditionalComponents = hasAdditional;
     allocation.additionalComponents = cleanedComponents;
     allocation.totalAdditionalMarks = totalAdditionalMarks;
@@ -346,18 +476,21 @@ class ClassSubjectService {
    * Preserves historical marks, results, previous academic years, and unrelated teacher assignments.
    */
   static async toggleAllocationStatus({ schoolId, allocationId, status }) {
+    if (!mongoose.Types.ObjectId.isValid(allocationId)) {
+      throw createValidationError('Invalid subject allocation ID.', null, 400);
+    }
     const allocation = await ClassSubjectInfo.findOne({
       _id: allocationId,
       schoolId
     });
 
     if (!allocation) {
-      throw new Error('Subject allocation record not found.');
+      throw createValidationError('Subject allocation record not found.', null, 404);
     }
 
     const cleanStatus = String(status || '').toUpperCase();
     if (!['ACTIVE', 'INACTIVE'].includes(cleanStatus)) {
-      throw new Error("Status must be either 'ACTIVE' or 'INACTIVE'.");
+      throw createValidationError("Status must be either 'ACTIVE' or 'INACTIVE'.", null, 400);
     }
 
     allocation.status = cleanStatus;
@@ -367,10 +500,199 @@ class ClassSubjectService {
   }
 
   /**
-   * Explicitly deallocate an allocated subject from a class for a specific academic year.
+   * Build impact preview for single, multi-select, or Deallocate All without deleting anything.
+   */
+  static async getDeallocatePreview({ schoolId, academicYearRef, classRef, allocationIds = [] }) {
+    const sId = schoolId.toUpperCase();
+    const filter = { schoolId: sId, status: 'ACTIVE' };
+    if (Array.isArray(allocationIds) && allocationIds.length > 0) {
+      const validIds = allocationIds.filter((id) => mongoose.Types.ObjectId.isValid(id));
+      if (validIds.length === 0) {
+        throw createValidationError('No valid subject allocation IDs provided.', null, 400);
+      }
+      filter._id = { $in: validIds };
+    } else if (academicYearRef && classRef) {
+      if (!mongoose.Types.ObjectId.isValid(academicYearRef) || !mongoose.Types.ObjectId.isValid(classRef)) {
+        throw createValidationError('Invalid Academic Year or Class ID.', null, 400);
+      }
+      filter.academicYearRef = new mongoose.Types.ObjectId(academicYearRef);
+      filter.classRef = new mongoose.Types.ObjectId(classRef);
+    } else {
+      throw createValidationError('Select one or more subject allocations or provide Class and Academic Year.', null, 400);
+    }
+
+    const targets = await ClassSubjectInfo.find(filter).sort({ subjectName: 1 }).lean();
+    if (targets.length === 0) {
+      return {
+        subjects: [],
+        activeTeacherAssignments: [],
+        examConfigsCount: 0,
+        enteredMarksCount: 0,
+        submissionsCount: 0
+      };
+    }
+
+    const ayIds = Array.from(new Set(targets.map((t) => String(t.academicYearRef)))).map((id) => new mongoose.Types.ObjectId(id));
+    const classIds = Array.from(new Set(targets.map((t) => String(t.classRef)))).map((id) => new mongoose.Types.ObjectId(id));
+    const subjectIds = Array.from(new Set(targets.map((t) => String(t.subjectRef)))).map((id) => new mongoose.Types.ObjectId(id));
+
+    const [teacherAssignments, examConfigsCount, enteredMarksCount, submissionsCount] = await Promise.all([
+      SubjectTeacherAssignmentInfo.find({
+        schoolId: sId,
+        academicYearRef: { $in: ayIds },
+        classRef: { $in: classIds },
+        subjectRef: { $in: subjectIds },
+        status: 'ACTIVE'
+      })
+        .select('subjectName subjectCode sectionName teacherName teacherUserId')
+        .sort({ subjectName: 1, sectionName: 1 })
+        .lean(),
+      ExaminationSubjectInfo.countDocuments({
+        schoolId: sId,
+        academicYearRef: { $in: ayIds },
+        classRef: { $in: classIds },
+        subjectRef: { $in: subjectIds },
+        status: 'ACTIVE'
+      }),
+      MarksEntryInfo.countDocuments({
+        schoolId: sId,
+        academicYearRef: { $in: ayIds },
+        classRef: { $in: classIds },
+        subjectRef: { $in: subjectIds }
+      }),
+      MarksSubmissionInfo.countDocuments({
+        schoolId: sId,
+        academicYearRef: { $in: ayIds },
+        classRef: { $in: classIds },
+        subjectRef: { $in: subjectIds }
+      })
+    ]);
+
+    return {
+      subjects: targets.map((t) => ({
+        allocationId: t._id,
+        subjectRef: t.subjectRef,
+        subjectCode: t.subjectCode,
+        subjectName: t.subjectName,
+        subjectType: t.subjectType
+      })),
+      activeTeacherAssignments: teacherAssignments.map((a) => ({
+        _id: a._id,
+        subjectName: a.subjectName,
+        subjectCode: a.subjectCode,
+        sectionName: a.sectionName,
+        teacherName: a.teacherName,
+        teacherUserId: a.teacherUserId
+      })),
+      examConfigsCount,
+      enteredMarksCount,
+      submissionsCount
+    };
+  }
+
+  /**
+   * Explicitly deallocate one or more allocated subjects from a class for a specific academic year.
+   * Deactivates matching active teacher assignments (with Section 5 summary email per teacher),
+   * NEVER deletes entered marks, submissions, or historical results!
+   */
+  static async deallocateBulk({ schoolId, academicYearRef, classRef, allocationIds = [], actorUser = null }) {
+    const sId = schoolId.toUpperCase();
+    const filter = { schoolId: sId, status: 'ACTIVE' };
+    if (Array.isArray(allocationIds) && allocationIds.length > 0) {
+      const validIds = allocationIds.filter((id) => mongoose.Types.ObjectId.isValid(id));
+      if (validIds.length === 0) {
+        throw createValidationError('No valid subject allocation IDs provided.', null, 400);
+      }
+      filter._id = { $in: validIds };
+    } else if (academicYearRef && classRef) {
+      if (!mongoose.Types.ObjectId.isValid(academicYearRef) || !mongoose.Types.ObjectId.isValid(classRef)) {
+        throw createValidationError('Invalid Academic Year or Class ID.', null, 400);
+      }
+      filter.academicYearRef = new mongoose.Types.ObjectId(academicYearRef);
+      filter.classRef = new mongoose.Types.ObjectId(classRef);
+    } else {
+      throw createValidationError('Select one or more subject allocations to deallocate.');
+    }
+
+    const targets = await ClassSubjectInfo.find(filter);
+    if (targets.length === 0) {
+      throw createValidationError('No active subject allocations found matching the selection.', null, 404);
+    }
+
+    const targetIds = targets.map((t) => t._id);
+    await ClassSubjectInfo.updateMany({ _id: { $in: targetIds } }, { $set: { status: 'INACTIVE' } });
+
+    // Deactivate matching active teacher assignments for these (year, class, subject) pairs safely without touching marks!
+    const pairOr = targets.map((t) => ({
+      schoolId: sId,
+      academicYearRef: t.academicYearRef,
+      classRef: t.classRef,
+      subjectRef: t.subjectRef,
+      status: 'ACTIVE'
+    }));
+
+    let deactivatedAssignments = [];
+    let emailFailures = [];
+    if (pairOr.length > 0) {
+      deactivatedAssignments = await SubjectTeacherAssignmentInfo.find({ $or: pairOr });
+      if (deactivatedAssignments.length > 0) {
+        const assignIds = deactivatedAssignments.map((a) => a._id);
+        await SubjectTeacherAssignmentInfo.updateMany(
+          { _id: { $in: assignIds } },
+          { $set: { status: 'INACTIVE' } }
+        );
+
+        const userIds = Array.from(new Set(deactivatedAssignments.map((a) => String(a.teacherUserRef)).filter(Boolean)));
+        const teacherUsers = await UserInfo.find({ _id: { $in: userIds }, schoolId: sId, status: 'ACTIVE' })
+          .populate('employeeRef', 'fullName')
+          .lean();
+        const userMap = new Map(teacherUsers.map((u) => [String(u._id), u]));
+
+        const changes = deactivatedAssignments
+          .map((a) => {
+            const tu = userMap.get(String(a.teacherUserRef));
+            if (!tu) return null;
+            return {
+              type: 'DEALLOCATED',
+              label: `${a.subjectName} (${a.subjectCode}) in ${a.className} - ${a.sectionName}`,
+              oldTeacherUser: tu,
+              reason: 'Subject deallocated from class'
+            };
+          })
+          .filter(Boolean);
+
+        if (changes.length > 0) {
+          emailFailures = await NotificationService.dispatchTeacherAllocationChanges({
+            schoolRef: targets[0].schoolRef,
+            schoolId: sId,
+            changes,
+            actorUser,
+            eventType: 'CLASS_SUBJECT_DEALLOCATED'
+          });
+        }
+      }
+    }
+
+    return {
+      deallocatedCount: targets.length,
+      deactivatedTeacherAssignmentsCount: deactivatedAssignments.length,
+      deallocatedSubjects: targets.map((t) => ({
+        _id: t._id,
+        academicYearRef: t.academicYearRef,
+        classRef: t.classRef,
+        subjectRef: t.subjectRef,
+        subjectCode: t.subjectCode,
+        subjectName: t.subjectName
+      })),
+      emailFailures
+    };
+  }
+
+  /**
+   * Explicitly deallocate a single allocated subject from a class for a specific academic year.
    * Academic-year aware; preserves historical marks, results, and school subject pool.
    */
-  static async deallocateAllocation({ schoolId, allocationId }) {
+  static async deallocateAllocation({ schoolId, allocationId, actorUser = null }) {
     const allocation = await ClassSubjectInfo.findOne({
       _id: allocationId,
       schoolId
@@ -388,10 +710,17 @@ class ClassSubjectService {
       throw err;
     }
 
-    allocation.status = 'INACTIVE';
-    await allocation.save();
+    const res = await this.deallocateBulk({
+      schoolId,
+      allocationIds: [allocation._id],
+      actorUser
+    });
 
-    return allocation;
+    allocation.status = 'INACTIVE';
+    const out = allocation.toObject ? allocation.toObject() : allocation;
+    out.emailFailures = res.emailFailures || [];
+    out.deactivatedTeacherAssignmentsCount = res.deactivatedTeacherAssignmentsCount || 0;
+    return out;
   }
 }
 

@@ -6,6 +6,8 @@ import AdminDataTable from '../../components/admin/AdminDataTable';
 import AdminPagination from '../../components/admin/AdminPagination';
 import AdminModal from '../../components/admin/AdminModal';
 import StatusBadge from '../../components/admin/StatusBadge';
+import ConfirmationCodeModal from '../../components/admin/ConfirmationCodeModal';
+import FailedEmailRetryBanner from '../../components/FailedEmailRetryBanner';
 import api from '../../services/api';
 import {
   GraduationCap,
@@ -32,6 +34,7 @@ const ClassManagementPage = () => {
   });
 
   const [alert, setAlert] = useState({ type: '', message: '' });
+  const [emailFailures, setEmailFailures] = useState([]);
 
   // Modal State
   const [modalMode, setModalMode] = useState(null); // 'create' | 'edit' | null
@@ -44,6 +47,13 @@ const ClassManagementPage = () => {
   });
   const [formSubmitting, setFormSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
+  const [confirmModal, setConfirmModal] = useState({
+    isOpen: false,
+    action: '',
+    targetRecordId: '',
+    targetLabel: '',
+    onConfirmWithCode: null
+  });
 
   useEffect(() => {
     fetchEligibleTeachers();
@@ -109,32 +119,90 @@ const ClassManagementPage = () => {
     setFormError('');
   };
 
+  const executeCreate = async (confirmationCode = '') => {
+    const res = await api.post('/admin/classes', {
+      ...formData,
+      confirmationCode: confirmationCode || undefined
+    });
+    if (res.success) {
+      setEmailFailures(res.emailFailures || []);
+      setAlert({
+        type: 'success',
+        message: `Class '${res.class.className}' created successfully.`
+      });
+      setModalMode(null);
+      fetchClasses(1);
+    }
+  };
+
+  const executeEdit = async (confirmationCode = '') => {
+    const res = await api.put(`/admin/classes/${selectedClass._id}`, {
+      ...formData,
+      confirmationCode: confirmationCode || undefined
+    });
+    if (res.success) {
+      setEmailFailures(res.emailFailures || []);
+      setAlert({
+        type: 'success',
+        message: `Class '${res.class.className}' updated successfully.`
+      });
+      setModalMode(null);
+      fetchClasses(pagination.currentPage);
+    }
+  };
+
   const handleSubmitForm = async (e) => {
     e.preventDefault();
-    setFormSubmitting(true);
+    if (formSubmitting) return;
     setFormError('');
 
+    const cleanCode = String(formData.classCode || '').trim().toUpperCase();
+    const cleanName = String(formData.className || '').trim();
+    if (!cleanCode || !cleanName) {
+      setFormError('Class Code and Class Name are required.');
+      return;
+    }
+
+    if (modalMode === 'create' && formData.classTeacherId) {
+      const teacherObj = teachers.find((t) => String(t.employeeId) === String(formData.classTeacherId));
+      setConfirmModal({
+        isOpen: true,
+        action: 'CLASS_TEACHER_ASSIGN',
+        targetRecordId: `CREATE_CLASS:${cleanCode}`,
+        targetLabel: `${cleanName} (${teacherObj?.fullName || 'Selected Teacher'})`,
+        onConfirmWithCode: executeCreate
+      });
+      return;
+    }
+
+    if (modalMode === 'edit' && selectedClass) {
+      const prevTeacherId = selectedClass.classTeacherId ? String(selectedClass.classTeacherId) : '';
+      const nextTeacherId = formData.classTeacherId ? String(formData.classTeacherId) : '';
+      if (prevTeacherId !== nextTeacherId) {
+        const action = !prevTeacherId && nextTeacherId
+          ? 'CLASS_TEACHER_ASSIGN'
+          : prevTeacherId && nextTeacherId
+            ? 'CLASS_TEACHER_CHANGE'
+            : 'CLASS_TEACHER_REMOVE';
+        const nextTeacherName = teachers.find((t) => String(t.employeeId) === nextTeacherId)?.fullName;
+        const label = nextTeacherName ? `${cleanName} -> ${nextTeacherName}` : `${cleanName} (${cleanCode})`;
+        setConfirmModal({
+          isOpen: true,
+          action,
+          targetRecordId: selectedClass._id,
+          targetLabel: label,
+          onConfirmWithCode: executeEdit
+        });
+        return;
+      }
+    }
+
+    setFormSubmitting(true);
     try {
       if (modalMode === 'create') {
-        const res = await api.post('/admin/classes', formData);
-        if (res.success) {
-          setAlert({
-            type: 'success',
-            message: `Class '${res.class.className}' created successfully.`
-          });
-          setModalMode(null);
-          fetchClasses(1);
-        }
+        await executeCreate();
       } else if (modalMode === 'edit') {
-        const res = await api.put(`/admin/classes/${selectedClass._id}`, formData);
-        if (res.success) {
-          setAlert({
-            type: 'success',
-            message: `Class '${res.class.className}' updated successfully.`
-          });
-          setModalMode(null);
-          fetchClasses(pagination.currentPage);
-        }
+        await executeEdit();
       }
     } catch (err) {
       setFormError(err.message);
@@ -143,14 +211,32 @@ const ClassManagementPage = () => {
     }
   };
 
+  const executeToggleStatus = async (c, newStatus, confirmationCode = '') => {
+    const res = await api.patch(`/admin/classes/${c._id}/status`, {
+      status: newStatus,
+      confirmationCode: confirmationCode || undefined
+    });
+    if (res.success) {
+      setEmailFailures(res.emailFailures || []);
+      setAlert({ type: 'success', message: res.message });
+      fetchClasses(pagination.currentPage);
+    }
+  };
+
   const handleToggleStatus = async (c) => {
     const newStatus = c.status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE';
+    if (newStatus === 'INACTIVE') {
+      setConfirmModal({
+        isOpen: true,
+        action: 'DEACTIVATE_CLASS',
+        targetRecordId: c._id,
+        targetLabel: `${c.className} (${c.classCode})`,
+        onConfirmWithCode: (code) => executeToggleStatus(c, newStatus, code)
+      });
+      return;
+    }
     try {
-      const res = await api.patch(`/admin/classes/${c._id}/status`, { status: newStatus });
-      if (res.success) {
-        setAlert({ type: 'success', message: res.message });
-        fetchClasses(pagination.currentPage);
-      }
+      await executeToggleStatus(c, newStatus);
     } catch (err) {
       setAlert({ type: 'error', message: err.message });
     }
@@ -273,6 +359,11 @@ const ClassManagementPage = () => {
             </button>
           </div>
         )}
+
+        <FailedEmailRetryBanner
+          failures={emailFailures}
+          onResolved={(id) => setEmailFailures((prev) => prev.filter((f) => (f.failureId || f._id) !== id))}
+        />
 
         <AdminSearchBar
           search={search}
@@ -410,6 +501,16 @@ const ClassManagementPage = () => {
             </div>
           </form>
         </AdminModal>
+
+        <ConfirmationCodeModal
+          isOpen={confirmModal.isOpen}
+          onClose={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
+          action={confirmModal.action}
+          recordType="CLASS"
+          targetRecordId={confirmModal.targetRecordId}
+          targetLabel={confirmModal.targetLabel}
+          onVerify={(code) => confirmModal.onConfirmWithCode?.(code)}
+        />
       </div>
     </DashboardLayout>
   );

@@ -58,8 +58,7 @@ const Header = () => {
     await switchAcademicYear(yearId);
   };
 
-  const canSwitchPanels =
-    currentUser?.roleCode === 'HEAD_TEACHER' && !!currentUser?.teachingAccess?.hasTeachingAccess;
+  const canSwitchPanels = currentUser?.roleCode === 'HEAD_TEACHER';
 
   const handlePanelSwitch = (targetPanel) => {
     setProfileDropdownOpen(false);
@@ -156,11 +155,11 @@ const Header = () => {
                     value={selectedYear?._id || ''}
                     onChange={handleAcademicYearChange}
                     className="bg-transparent border-none text-xs font-semibold text-slate-800 focus:outline-hidden cursor-pointer"
-                    title="Select Academic Year"
+                    title="Filter Portal by Academic Year (View Filter)"
                   >
                     {academicYears.map((year) => (
                       <option key={year._id} value={year._id}>
-                        {year.yearCode} {year.isCurrent ? '(Active)' : ''}
+                        {year.yearCode}{year.isCurrent ? ' (Active)' : ''}
                       </option>
                     ))}
                     {academicYears.length === 0 && (

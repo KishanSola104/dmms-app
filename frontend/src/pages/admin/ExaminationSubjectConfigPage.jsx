@@ -163,6 +163,7 @@ const ExaminationSubjectConfigPage = () => {
   // Submit Subject Configuration
   const handleSaveConfiguration = async (e) => {
     e.preventDefault();
+    if (modalSubmitting) return;
     setModalError('');
 
     // Validations: If components exist, validate names, duplicates, and positive marks
@@ -220,6 +221,7 @@ const ExaminationSubjectConfigPage = () => {
   // Submit Copy Class Configuration
   const handleCopyClassConfig = async (e) => {
     e.preventDefault();
+    if (copySubmitting) return;
     setCopyError('');
 
     if (!sourceClassId) {
@@ -287,7 +289,7 @@ const ExaminationSubjectConfigPage = () => {
                   </span>
                 </h1>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Phase 4: Configure examination marks components for each subject independently per class.
+                  Configure examination marks components for each subject independently per class.
                 </p>
               </div>
             </div>
@@ -465,7 +467,7 @@ const ExaminationSubjectConfigPage = () => {
                   <tr className="border-b border-slate-800 bg-slate-950/40 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
                     <th className="py-3 px-5">Subject</th>
                     <th className="py-3 px-4">Type</th>
-                    <th className="py-3 px-4">Additional / Project (Phase 1)</th>
+                    <th className="py-3 px-4">Additional / Project</th>
                     <th className="py-3 px-4">Exam Marks Components</th>
                     <th className="py-3 px-4 text-center">Exam Total</th>
                     <th className="py-3 px-4">Status</th>

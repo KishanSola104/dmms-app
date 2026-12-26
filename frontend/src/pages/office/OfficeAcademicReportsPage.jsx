@@ -121,7 +121,7 @@ const OfficeAcademicReportsPage = () => {
   return (
     <DashboardLayout>
       <div className="space-y-6">
-        <div className="bg-linear-to-r from-slate-900 via-indigo-950 to-slate-900 rounded-2xl text-white p-6 shadow-md flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+        <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 rounded-2xl text-white p-6 shadow-md flex flex-col md:flex-row md:items-center md:justify-between gap-4">
           <div>
             <div className="inline-flex items-center space-x-2 px-3 py-1 bg-white/10 rounded-full text-xs font-medium text-indigo-200 mb-2">
               <FileBarChart2 className="w-3.5 h-3.5" />

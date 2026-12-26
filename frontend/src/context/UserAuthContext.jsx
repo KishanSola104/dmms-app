@@ -54,7 +54,6 @@ export const UserAuthProvider = ({ children }) => {
             const storedPanel = localStorage.getItem('dmms_active_panel');
             if (
               updated.roleCode === 'HEAD_TEACHER' &&
-              updated.teachingAccess?.hasTeachingAccess &&
               storedPanel === 'TEACHER'
             ) {
               setSelectedPanel('TEACHER');
@@ -94,7 +93,6 @@ export const UserAuthProvider = ({ children }) => {
     localStorage.setItem('dmms_user_info', JSON.stringify(userData));
     const panelToUse =
       userData?.roleCode === 'HEAD_TEACHER' &&
-      userData?.teachingAccess?.hasTeachingAccess &&
       initialPanel === 'TEACHER'
         ? 'TEACHER'
         : userData?.roleCode || null;
@@ -117,8 +115,7 @@ export const UserAuthProvider = ({ children }) => {
     if (!currentUser) return;
     if (
       panelCode === 'TEACHER' &&
-      currentUser.roleCode === 'HEAD_TEACHER' &&
-      currentUser.teachingAccess?.hasTeachingAccess
+      currentUser.roleCode === 'HEAD_TEACHER'
     ) {
       setSelectedPanel('TEACHER');
       localStorage.setItem('dmms_active_panel', 'TEACHER');
@@ -131,7 +128,6 @@ export const UserAuthProvider = ({ children }) => {
 
   const activePanel =
     currentUser?.roleCode === 'HEAD_TEACHER' &&
-    currentUser?.teachingAccess?.hasTeachingAccess &&
     selectedPanel === 'TEACHER'
       ? 'TEACHER'
       : currentUser?.roleCode || null;

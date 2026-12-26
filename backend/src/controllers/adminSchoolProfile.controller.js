@@ -74,13 +74,36 @@ class AdminSchoolProfileController {
     try {
       const config = await SchoolResultConfigService.updateConfig(
         req.user.schoolId,
-        req.user._id,
+        req.user,
         req.body
       );
       return res.json({
         success: true,
         message: `Result & grading policy updated (Version ${config.version}).`,
         config
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Delete a Scholastic or Co-Curricular grade entry (Requires Admin Confirmation Code: DELETE_GRADE)
+   */
+  static async deleteResultGrade(req, res, next) {
+    try {
+      const { category, gradeId, gradeCode, confirmationCode } = req.body;
+      const result = await SchoolResultConfigService.deleteGrade({
+        adminUser: req.user,
+        schoolId: req.user.schoolId,
+        category,
+        gradeId,
+        gradeCode,
+        confirmationCode
+      });
+      return res.json({
+        success: true,
+        ...result
       });
     } catch (error) {
       next(error);

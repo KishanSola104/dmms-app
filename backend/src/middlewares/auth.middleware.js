@@ -72,8 +72,8 @@ const authorizeRoles = (...roles) => {
 };
 
 /**
- * Assignment-based Teacher Access Guard
- * Allows TEACHER always, and HEAD_TEACHER only when they hold active teaching or class-teacher assignments.
+ * Teacher Panel Access Guard
+ * Allows TEACHER always, and HEAD_TEACHER always (Section 9) so Head Teachers can switch panels anytime.
  */
 const authorizeTeacherAccess = async (req, res, next) => {
   try {
@@ -88,7 +88,7 @@ const authorizeTeacherAccess = async (req, res, next) => {
     if (!access.hasTeachingAccess) {
       return res.status(403).json({
         success: false,
-        message: 'Access denied. Teacher Panel requires an active TEACHER role or teaching/class-teacher assignments.'
+        message: 'Access denied. Teacher Panel is available only to Teachers and Head Teachers.'
       });
     }
 

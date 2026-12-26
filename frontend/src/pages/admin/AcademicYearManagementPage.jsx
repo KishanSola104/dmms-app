@@ -6,6 +6,7 @@ import AdminDataTable from '../../components/admin/AdminDataTable';
 import AdminPagination from '../../components/admin/AdminPagination';
 import AdminModal from '../../components/admin/AdminModal';
 import StatusBadge from '../../components/admin/StatusBadge';
+import ConfirmActionModal from '../../components/ConfirmActionModal';
 import { useAcademicYear } from '../../context/AcademicYearContext';
 import api from '../../services/api';
 import {
@@ -37,6 +38,7 @@ const AcademicYearManagementPage = () => {
   // Create / Edit Modal State
   const [modalMode, setModalMode] = useState(null); // 'create' | 'edit' | null
   const [selectedYear, setSelectedYear] = useState(null);
+  const [yearToActivate, setYearToActivate] = useState(null);
   const [formData, setFormData] = useState({
     yearName: '',
     startDate: '',
@@ -101,6 +103,7 @@ const AcademicYearManagementPage = () => {
 
   const handleSubmitForm = async (e) => {
     e.preventDefault();
+    if (formSubmitting) return;
     setFormSubmitting(true);
     setFormError('');
 
@@ -135,22 +138,19 @@ const AcademicYearManagementPage = () => {
     }
   };
 
-  const handleSetAsCurrent = async (year) => {
+  const handleSetAsCurrent = (year) => {
     if (year.isCurrent) return;
+    setYearToActivate(year);
+  };
 
-    if (!window.confirm(`Set '${year.yearName}' as the Current Academic Year for the school?`)) {
-      return;
-    }
-
-    try {
-      const res = await api.put(`/admin/academic-years/${year._id}/set-current`);
-      if (res.success) {
-        setAlert({ type: 'success', message: res.message });
-        fetchYears(pagination.currentPage);
-        await refreshHeaderYears();
-      }
-    } catch (err) {
-      setAlert({ type: 'error', message: err.message });
+  const confirmSetAsCurrent = async () => {
+    if (!yearToActivate) return;
+    const res = await api.put(`/admin/academic-years/${yearToActivate._id}/set-current`);
+    if (res.success) {
+      setAlert({ type: 'success', message: res.message });
+      setYearToActivate(null);
+      fetchYears(pagination.currentPage);
+      await refreshHeaderYears();
     }
   };
 
@@ -385,6 +385,17 @@ const AcademicYearManagementPage = () => {
             </div>
           </form>
         </AdminModal>
+
+        <ConfirmActionModal
+          isOpen={Boolean(yearToActivate)}
+          onClose={() => setYearToActivate(null)}
+          onConfirm={confirmSetAsCurrent}
+          title="Set Active Academic Year"
+          message={`Set "${yearToActivate?.yearName}" as the Active Academic Year across the entire school?`}
+          details={['All portals will default to this academic year on login.', 'New enrollments and exams will default to the active year.']}
+          confirmLabel="Set as Active Year"
+          tone="primary"
+        />
       </div>
     </DashboardLayout>
   );

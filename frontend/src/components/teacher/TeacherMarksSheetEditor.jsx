@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import StatusBadge from '../admin/StatusBadge';
+import WorkflowHistoryTimeline from '../WorkflowHistoryTimeline';
+import ConfirmActionModal from '../ConfirmActionModal';
 import { useAcademicYear } from '../../context/AcademicYearContext';
 import api from '../../services/api';
 import {
@@ -52,6 +54,7 @@ const TeacherMarksSheetEditor = ({ mode, title, description, badgeLabel }) => {
   const [sheet, setSheet] = useState(null);
   const [rows, setRows] = useState([]);
   const [feedback, setFeedback] = useState({ type: '', message: '' });
+  const [submitConfirmOpen, setSubmitConfirmOpen] = useState(false);
 
   useEffect(() => {
     if (selectedYear?._id) {
@@ -283,9 +286,11 @@ const TeacherMarksSheetEditor = ({ mode, title, description, badgeLabel }) => {
     setRows(prev => {
       const copy = [...prev];
       const row = { ...copy[studentIdx], [field]: val };
-      if (field === 'isAbsent' && val === true) {
-        row.componentMarks = row.componentMarks.map(cm => ({ ...cm, marksObtained: '0' }));
-        row.grade = '';
+      if (field === 'isAbsent') {
+        if (val === true) {
+          row.componentMarks = row.componentMarks.map(cm => ({ ...cm, marksObtained: '' }));
+          row.grade = '';
+        }
       }
       copy[studentIdx] = row;
       return copy;
@@ -293,7 +298,7 @@ const TeacherMarksSheetEditor = ({ mode, title, description, badgeLabel }) => {
   };
 
   const computeRowTotal = (row) => {
-    if (row.isAbsent) return 0;
+    if (row.isAbsent) return 'AB';
     let sum = 0;
     let hasAny = false;
     for (const cm of row.componentMarks || []) {
@@ -337,21 +342,7 @@ const TeacherMarksSheetEditor = ({ mode, title, description, badgeLabel }) => {
     return null;
   };
 
-  const handleSaveOrSubmit = async (actionType) => {
-    setFeedback({ type: '', message: '' });
-    const validationErr = validateClientSide(actionType);
-    if (validationErr) {
-      setFeedback({ type: 'error', message: validationErr });
-      return;
-    }
-
-    if (
-      actionType === 'SUBMIT' &&
-      !window.confirm('Once submitted, marks will be locked until reviewed by the Class Teacher. Continue?')
-    ) {
-      return;
-    }
-
+  const executeSaveOrSubmit = async (actionType) => {
     setSaving(true);
     try {
       const payloadEntries = rows.map(r => ({
@@ -378,6 +369,7 @@ const TeacherMarksSheetEditor = ({ mode, title, description, badgeLabel }) => {
 
       if (res.success) {
         setFeedback({ type: 'success', message: res.message });
+        setSubmitConfirmOpen(false);
         await fetchSheet();
       }
     } catch (err) {
@@ -385,6 +377,22 @@ const TeacherMarksSheetEditor = ({ mode, title, description, badgeLabel }) => {
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSaveOrSubmit = async (actionType) => {
+    setFeedback({ type: '', message: '' });
+    const validationErr = validateClientSide(actionType);
+    if (validationErr) {
+      setFeedback({ type: 'error', message: validationErr });
+      return;
+    }
+
+    if (actionType === 'SUBMIT') {
+      setSubmitConfirmOpen(true);
+      return;
+    }
+
+    await executeSaveOrSubmit(actionType);
   };
 
   const isCoCurricular = activeEntryType === 'CO_CURRICULAR_TERM' || activeEntryType === 'CO_CURRICULAR_FINAL';
@@ -623,8 +631,7 @@ const TeacherMarksSheetEditor = ({ mode, title, description, badgeLabel }) => {
             {sheet.isLocked ? (
               <div className="inline-flex items-center px-3 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-800">
                 <Lock className="w-3.5 h-3.5 mr-1.5 text-rose-600" />
-                Locked by {sheet.submission?.lockedByRole || 'Authority'}
-                {sheet.submission?.lockReason ? ` — ${sheet.submission.lockReason}` : ''}
+                {sheet.submission?.lockReason || `Locked by ${sheet.submission?.lockedByRole || 'Authority'}`}
               </div>
             ) : (
               <div className="flex items-center gap-2">
@@ -645,21 +652,19 @@ const TeacherMarksSheetEditor = ({ mode, title, description, badgeLabel }) => {
                 >
                   <Send className="w-3.5 h-3.5 mr-1.5" />
                   {sheet.submission?.status === 'RETURNED'
-                    ? 'Resubmit Corrected'
-                    : ['SUBMITTED', 'VERIFIED'].includes(sheet.submission?.status)
-                    ? 'Update Submitted Marks'
-                    : 'Submit'}
+                    ? 'Resubmit to Section Teacher'
+                    : 'Submit to Section Teacher'}
                 </button>
               </div>
             )}
           </div>
 
-          {!sheet.isLocked && ['SUBMITTED', 'VERIFIED'].includes(sheet.submission?.status) && (
+          {sheet.submission?.workflowLocked && (
             <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs text-blue-900 flex items-start space-x-2">
-              <Info className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+              <Lock className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
               <span>
-                These marks are currently <strong>{sheet.submission.status}</strong> and remain unlocked.
-                Updating and saving will write an audit trail diff and notify the Class Teacher for re-verification if needed.
+                These marks are locked because they are currently <strong>{sheet.submission.statusLabel || sheet.submission.status}</strong>.
+                Ask the Section Teacher to send them back if a correction is needed.
               </span>
             </div>
           )}
@@ -669,7 +674,7 @@ const TeacherMarksSheetEditor = ({ mode, title, description, badgeLabel }) => {
             <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-900 flex items-start space-x-2.5">
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <div>
-                <p className="font-bold">Returned by Class Teacher for Correction</p>
+                <p className="font-bold">Sent Back by Section Teacher for Correction</p>
                 <p className="mt-0.5">Reason: {sheet.submission.returnReason}</p>
               </div>
             </div>
@@ -724,7 +729,8 @@ const TeacherMarksSheetEditor = ({ mode, title, description, badgeLabel }) => {
                                   max={cm.maximumMarks}
                                   step="0.5"
                                   disabled={sheet.isLocked || row.isAbsent}
-                                  value={row.isAbsent ? '0' : cm.marksObtained}
+                                  placeholder={row.isAbsent ? 'AB' : '0'}
+                                  value={row.isAbsent ? '' : cm.marksObtained}
                                   onChange={(e) => handleComponentChange(idx, cm.componentName, e.target.value)}
                                   className="w-20 px-2 py-1.5 text-center font-mono border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-400"
                                 />
@@ -734,7 +740,13 @@ const TeacherMarksSheetEditor = ({ mode, title, description, badgeLabel }) => {
                               {sheet.totalMaximumMarks}
                             </td>
                             <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-900">
-                              {row.isAbsent ? 'AB (0)' : computeRowTotal(row)}
+                              {row.isAbsent ? (
+                                <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[11px]">
+                                  Absent (AB)
+                                </span>
+                              ) : (
+                                computeRowTotal(row)
+                              )}
                             </td>
                           </>
                         ) : (
@@ -788,8 +800,25 @@ const TeacherMarksSheetEditor = ({ mode, title, description, badgeLabel }) => {
               </div>
             </div>
           )}
+
+          <WorkflowHistoryTimeline history={sheet.submission?.workflowHistory} />
         </div>
       )}
+
+      <ConfirmActionModal
+        isOpen={submitConfirmOpen}
+        onClose={() => setSubmitConfirmOpen(false)}
+        onConfirm={() => executeSaveOrSubmit('SUBMIT')}
+        title="Confirm Marks Submission"
+        message="Submit these marks to the Section Teacher?"
+        details={[
+          'Submitted marks become locked and cannot be edited unless sent back one level for correction.',
+          'The Section Teacher will receive an immediate notification.'
+        ]}
+        confirmLabel="Submit Marks"
+        tone="primary"
+        loading={saving}
+      />
     </div>
   );
 };

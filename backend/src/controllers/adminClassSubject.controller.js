@@ -84,10 +84,12 @@ class AdminClassSubjectController {
   static async updateAllocation(req, res, next) {
     try {
       const { allocationId } = req.params;
-      const { hasAdditionalComponents, additionalComponents } = req.body;
+      const { maximumMarks, passingMarks, hasAdditionalComponents, additionalComponents } = req.body;
       const result = await ClassSubjectService.updateAllocation({
         schoolId: req.user.schoolId,
         allocationId,
+        maximumMarks,
+        passingMarks,
         hasAdditionalComponents,
         additionalComponents
       });
@@ -157,6 +159,62 @@ class AdminClassSubjectController {
   }
 
   /**
+   * Preview affected teacher assignments, exam configs, and entered marks before deallocation
+   */
+  static async getDeallocatePreview(req, res, next) {
+    try {
+      const { academicYearRef, classRef, allocationIds } = req.body || {};
+      const preview = await ClassSubjectService.getDeallocatePreview({
+        schoolId: req.user.schoolId,
+        academicYearRef,
+        classRef,
+        allocationIds
+      });
+      return res.json({ success: true, ...preview });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Bulk deallocate selected or all subjects from a class for the selected academic year
+   */
+  static async deallocateBulk(req, res, next) {
+    try {
+      const { academicYearRef, classRef, allocationIds } = req.body || {};
+      const result = await ClassSubjectService.deallocateBulk({
+        schoolId: req.user.schoolId,
+        academicYearRef,
+        classRef,
+        allocationIds,
+        actorUser: req.user
+      });
+
+      await AuditLogService.log({
+        schoolRef: req.user.schoolRef,
+        schoolId: req.user.schoolId,
+        academicYearRef: academicYearRef || result.deallocatedSubjects[0]?.academicYearRef,
+        classRef: classRef || result.deallocatedSubjects[0]?.classRef,
+        module: 'ACADEMIC',
+        entityType: 'ClassSubjectInfo',
+        entityId: classRef || 'BULK',
+        action: 'CLASS_SUBJECT_DEALLOCATED',
+        details: `Deallocated ${result.deallocatedCount} subject(s) (${result.deallocatedSubjects.map((s) => s.subjectCode).join(', ')}) while preserving historical marks`,
+        newValue: { status: 'INACTIVE', count: result.deallocatedCount },
+        user: req.user
+      });
+
+      return res.json({
+        success: true,
+        message: `${result.deallocatedCount} subject(s) deallocated. Historical marks and results are preserved.`,
+        ...result
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
    * Explicitly deallocate a subject from a class for the selected academic year
    */
   static async deallocateAllocation(req, res, next) {
@@ -164,7 +222,8 @@ class AdminClassSubjectController {
       const { allocationId } = req.params;
       const result = await ClassSubjectService.deallocateAllocation({
         schoolId: req.user.schoolId,
-        allocationId
+        allocationId,
+        actorUser: req.user
       });
 
       await AuditLogService.log({
@@ -186,7 +245,8 @@ class AdminClassSubjectController {
       return res.json({
         success: true,
         message: `Subject '${result.subjectName}' deallocated from this class for the selected academic year. Historical marks and results are preserved.`,
-        allocation: result
+        allocation: result,
+        emailFailures: result.emailFailures || []
       });
     } catch (error) {
       next(error);

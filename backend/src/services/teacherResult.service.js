@@ -22,6 +22,12 @@ const TeacherAccessService = require('./teacherAccess.service');
 const TeacherService = require('./teacher.service');
 const TeacherMarksService = require('./teacherMarks.service');
 const SchoolResultConfigService = require('./schoolResultConfig.service');
+const {
+  LOCKED_SECTION_RESULT_STATUSES,
+  getWorkflowStatusLabel,
+  buildWorkflowEvent,
+  getEffectiveWorkflowHistory
+} = require('../utils/marksheetWorkflow');
 
 class TeacherResultService {
   /**
@@ -61,17 +67,17 @@ class TeacherResultService {
   }
 
   /**
-   * 1. Examination Results Context (Class Teacher Only)
+   * 1. Examination Results Context (Step 2: Section Teacher Only)
    */
   static async getExaminationResultsContext({ user, academicYearId, examinationId, classId, sectionId }) {
     const schoolId = user.schoolId.toUpperCase();
     const employeeRef = user.employeeRef?._id || user.employeeRef;
 
     const { selectedYear, academicYears } = await TeacherService.resolveAcademicYear(schoolId, academicYearId);
-    const ctSections = await TeacherService.getClassTeacherAssignmentsList(schoolId, employeeRef);
+    const ctSections = await TeacherService.getSectionTeacherSectionsList(schoolId, employeeRef);
 
     if (ctSections.length === 0) {
-      const err = new Error('Access denied. Only Class Teachers can generate and manage examination results.');
+      const err = new Error('Access denied. Only assigned Section Teachers can generate and manage section examination marksheets.');
       err.statusCode = 403;
       throw err;
     }
@@ -82,7 +88,10 @@ class TeacherResultService {
         availableAcademicYears: academicYears,
         classTeacherSections: ctSections,
         examinations: [],
-        readiness: { isReady: false, pendingItems: [] },
+        readiness: { isReady: false, pendingItems: [], pendingDetails: [] },
+        sectionBatchStatus: 'NOT_GENERATED',
+        sectionBatchStatusLabel: 'Not Generated',
+        workflowHistory: [],
         results: []
       };
     }
@@ -94,7 +103,7 @@ class TeacherResultService {
         s => s._id.toString() === String(sectionId) && (!classId || s.classRef.toString() === String(classId))
       );
       if (!targetSec) {
-        const err = new Error('Access denied. You are not the assigned Class Teacher for this class and section.');
+        const err = new Error('Access denied. You are not the assigned Section Teacher for this class and section.');
         err.statusCode = 403;
         throw err;
       }
@@ -129,12 +138,19 @@ class TeacherResultService {
         selectedSection: targetSec,
         examinations: [],
         selectedExamination: null,
-        readiness: { isReady: false, pendingItems: ['No examinations configured for this class.'] },
+        readiness: {
+          isReady: false,
+          pendingItems: ['No examinations configured for this class (Pending with Admin).'],
+          pendingDetails: [{ item: 'Configure examinations for this class', status: 'PENDING', pendingWith: 'Admin' }]
+        },
+        sectionBatchStatus: 'NOT_GENERATED',
+        sectionBatchStatusLabel: 'Not Generated',
+        workflowHistory: [],
         results: []
       };
     }
 
-    const [examSubjects, enrolledCount, submissions, results, config] = await Promise.all([
+    const [examSubjects, enrolledCount, submissions, assignments, results, config] = await Promise.all([
       ExaminationSubjectInfo.find({
         schoolId,
         examinationRef: targetExam._id,
@@ -157,6 +173,13 @@ class TeacherResultService {
         classRef: targetSec.classRef,
         sectionRef: targetSec._id
       }).lean(),
+      SubjectTeacherAssignmentInfo.find({
+        schoolId,
+        academicYearRef: ayId,
+        classRef: targetSec.classRef,
+        sectionRef: targetSec._id,
+        status: 'ACTIVE'
+      }).lean(),
       ExaminationResultInfo.find({
         schoolId,
         academicYearRef: ayId,
@@ -171,27 +194,50 @@ class TeacherResultService {
 
     const subBySubject = new Map();
     submissions.forEach(s => subBySubject.set(`${s.subjectRef.toString()}_${s.entryType}`, s));
+    const assignBySubject = new Map();
+    assignments.forEach(a => assignBySubject.set(a.subjectRef.toString(), a));
 
+    const secTeacherLabel = targetSec.sectionTeacherName || 'Assigned Section Teacher';
     const pendingItems = [];
+    const pendingDetails = [];
+
     if (examSubjects.length === 0) {
-      pendingItems.push('No examination subjects configured by Admin for this class.');
+      pendingItems.push('No examination subjects configured for this class (Pending with Admin).');
+      pendingDetails.push({ item: 'Configure examination subjects', status: 'NOT_CONFIGURED', pendingWith: 'Admin' });
     }
     if (enrolledCount === 0) {
-      pendingItems.push('No active enrolled students found in this section.');
+      pendingItems.push('No active enrolled students found in this section (Pending with Admin / Office).');
+      pendingDetails.push({ item: 'Enroll students in this section', status: 'EMPTY', pendingWith: 'Admin' });
     }
 
     for (const es of examSubjects) {
       const entryType = es.subjectType === 'CO_CURRICULAR' ? 'CO_CURRICULAR_TERM' : 'EXAM_ACADEMIC';
       const sub = subBySubject.get(`${es.subjectRef.toString()}_${entryType}`);
       if (!sub || sub.status !== 'VERIFIED') {
-        pendingItems.push(`${es.subjectName} (${sub ? sub.status : 'NOT_SUBMITTED'})`);
+        const assign = assignBySubject.get(es.subjectRef.toString());
+        const statusStr = sub ? sub.status : 'NOT_SUBMITTED';
+        const pendingWith =
+          statusStr === 'SUBMITTED'
+            ? `Section Teacher: ${secTeacherLabel}`
+            : `Subject Teacher: ${assign?.teacherName || 'Unassigned (ask Admin)'}`;
+        pendingItems.push(`${es.subjectName} (${getWorkflowStatusLabel(statusStr)} — Pending with ${pendingWith})`);
+        pendingDetails.push({
+          item: es.subjectName,
+          status: statusStr,
+          statusLabel: getWorkflowStatusLabel(statusStr),
+          pendingWith
+        });
       }
     }
+
+    const sectionBatchStatus = results.length > 0 ? results[0].status : 'NOT_GENERATED';
+    const workflowHistory = results.length > 0 ? getEffectiveWorkflowHistory(results[0]) : [];
 
     return {
       selectedAcademicYear: selectedYear,
       availableAcademicYears: academicYears,
       classTeacherSections: ctSections,
+      sectionTeacherSections: ctSections,
       selectedSection: targetSec,
       examinations: relevantExams,
       selectedExamination: targetExam,
@@ -200,14 +246,19 @@ class TeacherResultService {
         isReady: pendingItems.length === 0,
         enrolledCount,
         configuredSubjectsCount: examSubjects.length,
-        pendingItems
+        pendingItems,
+        pendingDetails
       },
+      sectionBatchStatus,
+      sectionBatchStatusLabel:
+        sectionBatchStatus === 'NOT_GENERATED' ? 'Not Generated' : getWorkflowStatusLabel(sectionBatchStatus),
+      workflowHistory,
       results
     };
   }
 
   /**
-   * 2. Generate Examination Results (Class Teacher Only)
+   * 2. Generate Section Examination Marksheet Results (Step 2: Section Teacher Only)
    */
   static async generateExaminationResults({ user, academicYearId, examinationId, classId, sectionId }) {
     const schoolId = user.schoolId.toUpperCase();
@@ -224,7 +275,7 @@ class TeacherResultService {
 
     if (!context.readiness.isReady) {
       const err = new Error(
-        `Cannot generate examination results yet. Pending items: ${context.readiness.pendingItems.join('; ')}`
+        `Cannot generate section marksheet yet. Pending items: ${context.readiness.pendingItems.join('; ')}`
       );
       err.statusCode = 400;
       throw err;
@@ -235,18 +286,19 @@ class TeacherResultService {
     const sec = context.selectedSection;
     const config = context.resultConfig;
 
-    // Prevent overwriting submitted, under-review, approved, or published results
     const lockedResult = await ExaminationResultInfo.findOne({
       schoolId,
       academicYearRef: ayId,
       examinationRef: exam._id,
       classRef: sec.classRef,
       sectionRef: sec._id,
-      status: { $in: ['SUBMITTED_TO_HEAD_TEACHER', 'UNDER_REVIEW', 'APPROVED', 'PUBLISHED'] }
+      status: { $in: LOCKED_SECTION_RESULT_STATUSES }
     }).lean();
 
     if (lockedResult) {
-      const err = new Error('Examination results are locked while under review, approved, or published.');
+      const err = new Error(
+        'This section marksheet is already submitted forward and locked. Ask the Class Teacher to send it back before regenerating.'
+      );
       err.statusCode = 403;
       throw err;
     }
@@ -362,6 +414,14 @@ class TeacherResultService {
 
       const prev = existingByStudent.get(stuIdStr);
       const nextVersion = prev ? (prev.version || 1) + 1 : 1;
+      const genEvent = buildWorkflowEvent({
+        step: 2,
+        action: 'SECTION_MARKSHEET_GENERATED',
+        fromStatus: prev?.status || '',
+        toStatus: 'GENERATED',
+        user,
+        assignmentRole: 'Section Teacher'
+      });
 
       const saved = await ExaminationResultInfo.findOneAndUpdate(
         {
@@ -404,6 +464,9 @@ class TeacherResultService {
             generatedByUserRef: user._id,
             generatedByEmployeeRef: employeeRef,
             generatedAt: new Date()
+          },
+          $push: {
+            workflowHistory: genEvent
           }
         },
         { upsert: true, new: true }
@@ -470,14 +533,14 @@ class TeacherResultService {
       throw err;
     }
 
-    const isCT = await TeacherAccessService.isClassTeacherForSection({
+    const isSecT = await TeacherAccessService.isSectionTeacherForSection({
       schoolId,
       employeeRef,
       classId: result.classRef,
       sectionId: result.sectionRef
     });
-    if (!isCT) {
-      const err = new Error('Access denied. Only the Class Teacher can manage term remarks.');
+    if (!isSecT) {
+      const err = new Error('Access denied. Only the assigned Section Teacher can manage section term remarks.');
       err.statusCode = 403;
       throw err;
     }
@@ -493,8 +556,8 @@ class TeacherResultService {
       return { success: true, suggestedRemark: suggestion };
     }
 
-    if (['SUBMITTED_TO_HEAD_TEACHER', 'UNDER_REVIEW', 'APPROVED', 'PUBLISHED'].includes(result.status)) {
-      const err = new Error('Cannot modify remarks once submitted, under review, approved, or published.');
+    if (LOCKED_SECTION_RESULT_STATUSES.includes(result.status)) {
+      const err = new Error('Cannot modify remarks once the section marksheet has been submitted forward.');
       err.statusCode = 403;
       throw err;
     }
@@ -507,83 +570,112 @@ class TeacherResultService {
   }
 
   /**
-   * 4. Submit Examination Results to Head Teacher for Review
+   * 4. Submit Section Examination Marksheet to Class Teacher (Step 2 -> Step 3)
    */
   static async submitExaminationResultsToHeadTeacher({ user, academicYearId, examinationId, classId, sectionId }) {
     const schoolId = user.schoolId.toUpperCase();
     const schoolRef = user.schoolRef;
     const employeeRef = user.employeeRef?._id || user.employeeRef;
 
-    const { selectedYear } = await TeacherService.resolveAcademicYear(schoolId, academicYearId);
-    if (!selectedYear) throw new Error('Academic year not found.');
-
-    const isCT = await TeacherAccessService.isClassTeacherForSection({
-      schoolId,
-      employeeRef,
+    const context = await this.getExaminationResultsContext({
+      user,
+      academicYearId,
+      examinationId,
       classId,
       sectionId
     });
-    if (!isCT) {
-      const err = new Error('Access denied. Only the Class Teacher can submit examination results.');
+    if (!context.selectedAcademicYear) throw new Error('Academic year not found.');
+
+    if (!context.readiness.isReady) {
+      const err = new Error(
+        `All subject marks must be submitted and verified before submitting to Class Teacher. Pending: ${context.readiness.pendingItems.join('; ')}`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const ayId = context.selectedAcademicYear._id;
+    const exam = context.selectedExamination;
+    const sec = context.selectedSection;
+
+    const isSecT = await TeacherAccessService.isSectionTeacherForSection({
+      schoolId,
+      employeeRef,
+      classId: sec.classRef,
+      sectionId: sec._id
+    });
+    if (!isSecT) {
+      const err = new Error('Access denied. Only the assigned Section Teacher can submit the section marksheet.');
       err.statusCode = 403;
       throw err;
     }
 
     const results = await ExaminationResultInfo.find({
       schoolId,
-      academicYearRef: selectedYear._id,
-      examinationRef: examinationId,
-      classRef: classId,
-      sectionRef: sectionId
+      academicYearRef: ayId,
+      examinationRef: exam._id,
+      classRef: sec.classRef,
+      sectionRef: sec._id
     });
 
     if (results.length === 0) {
-      const err = new Error('Please generate examination results before submitting to the Head Teacher.');
+      const err = new Error('Please generate the section examination marksheet before submitting to the Class Teacher.');
       err.statusCode = 400;
       throw err;
     }
 
-    const locked = results.some(r => ['SUBMITTED_TO_HEAD_TEACHER', 'UNDER_REVIEW', 'APPROVED', 'PUBLISHED'].includes(r.status));
+    const locked = results.some(r => LOCKED_SECTION_RESULT_STATUSES.includes(r.status));
     if (locked) {
-      const err = new Error('One or more examination results are already submitted, under review, approved, or published.');
+      const err = new Error('This section examination marksheet has already been submitted to the Class Teacher or further.');
       err.statusCode = 400;
       throw err;
     }
 
     const now = new Date();
+    const subEvent = buildWorkflowEvent({
+      step: 2,
+      action: 'SUBMITTED_TO_CLASS_TEACHER',
+      fromStatus: results[0].status,
+      toStatus: 'SUBMITTED_TO_CLASS_TEACHER',
+      user,
+      assignmentRole: 'Section Teacher',
+      at: now
+    });
+
     await ExaminationResultInfo.updateMany(
       {
         schoolId,
-        academicYearRef: selectedYear._id,
-        examinationRef: examinationId,
-        classRef: classId,
-        sectionRef: sectionId,
-        status: { $in: ['GENERATED', 'RETURNED'] }
+        academicYearRef: ayId,
+        examinationRef: exam._id,
+        classRef: sec.classRef,
+        sectionRef: sec._id,
+        status: { $in: ['GENERATED', 'RETURNED_TO_SECTION_TEACHER', 'RETURNED'] }
       },
       {
         $set: {
-          status: 'SUBMITTED_TO_HEAD_TEACHER',
-          submittedByUserRef: user._id,
-          submittedAt: now,
+          status: 'SUBMITTED_TO_CLASS_TEACHER',
+          sectionSubmittedByUserRef: user._id,
+          sectionSubmittedAt: now,
           returnReason: '',
           returnedByUserRef: null,
           returnedAt: null
+        },
+        $push: {
+          workflowHistory: subEvent
         }
       }
     );
 
-    const exam = await ExaminationInfo.findById(examinationId).lean();
-    const sec = await SectionInfo.findById(sectionId).lean();
-    const htUsers = await UserInfo.find({ schoolId, roleCode: 'HEAD_TEACHER', status: 'ACTIVE' }).lean();
+    const ctUsers = await TeacherMarksService.findClassTeacherUsers(schoolId, sec.classRef, sec._id);
     const teacherName = user.employeeRef?.fullName || user.fullName || user.userId;
 
-    for (const ht of htUsers) {
+    for (const ct of ctUsers) {
       await TeacherMarksService.notifyUser({
         schoolRef,
         schoolId,
-        targetUser: ht,
-        title: 'Examination Results Submitted for Review',
-        message: `${teacherName} submitted ${exam?.examinationName || 'Examination'} results for ${sec?.className || ''} - ${sec?.sectionName || ''} (${results.length} students).`,
+        targetUser: ct,
+        title: 'Section Examination Marksheet Submitted to Class Teacher',
+        message: `${teacherName} (Section Teacher) submitted ${exam?.examinationName || 'Examination'} marksheet for ${sec.className} - ${sec.sectionName} (${results.length} students). Next step: Class Teacher check & submission to Head Teacher.`,
         type: 'info'
       });
     }
@@ -591,34 +683,35 @@ class TeacherResultService {
     await TeacherMarksService.logAudit({
       schoolRef,
       schoolId,
-      academicYearRef: selectedYear._id,
-      examinationRef: examinationId,
-      classRef: classId,
-      sectionRef: sectionId,
-      action: 'EXAM_RESULT_SUBMITTED',
-      details: `Submitted ${exam?.examinationName || 'Examination'} results for ${sec?.className || ''} - ${sec?.sectionName || ''}`,
+      academicYearRef: ayId,
+      examinationRef: exam._id,
+      classRef: sec.classRef,
+      sectionRef: sec._id,
+      action: 'EXAM_RESULT_SUBMITTED_TO_CLASS_TEACHER',
+      details: `Section Teacher submitted ${exam?.examinationName || 'Examination'} marksheet for ${sec.className} - ${sec.sectionName} to Class Teacher`,
       user
     });
 
     return {
       success: true,
       submittedCount: results.length,
-      message: 'Examination results submitted to Head Teacher for review.'
+      status: 'SUBMITTED_TO_CLASS_TEACHER',
+      message: `Section marksheet (${sec.className} - ${sec.sectionName}) submitted to Class Teacher.`
     };
   }
 
   /**
-   * 5. Final Result Context & Comprehensive Readiness Check (Class Teacher Only)
+   * 5. Final Result Context & Comprehensive Readiness Check (Step 2: Section Teacher Only)
    */
   static async getFinalResultContext({ user, academicYearId, classId, sectionId }) {
     const schoolId = user.schoolId.toUpperCase();
     const employeeRef = user.employeeRef?._id || user.employeeRef;
 
     const { selectedYear, academicYears } = await TeacherService.resolveAcademicYear(schoolId, academicYearId);
-    const ctSections = await TeacherService.getClassTeacherAssignmentsList(schoolId, employeeRef);
+    const ctSections = await TeacherService.getSectionTeacherSectionsList(schoolId, employeeRef);
 
     if (ctSections.length === 0) {
-      const err = new Error('Access denied. Only Class Teachers can generate final academic results.');
+      const err = new Error('Access denied. Only assigned Section Teachers can generate section final academic marksheets.');
       err.statusCode = 403;
       throw err;
     }
@@ -628,7 +721,10 @@ class TeacherResultService {
         selectedAcademicYear: null,
         availableAcademicYears: academicYears,
         classTeacherSections: ctSections,
-        readiness: { isReady: false, pendingItems: [] },
+        readiness: { isReady: false, pendingItems: [], pendingDetails: [] },
+        sectionBatchStatus: 'NOT_GENERATED',
+        sectionBatchStatusLabel: 'Not Generated',
+        workflowHistory: [],
         results: []
       };
     }
@@ -640,7 +736,7 @@ class TeacherResultService {
         s => s._id.toString() === String(sectionId) && (!classId || s.classRef.toString() === String(classId))
       );
       if (!targetSec) {
-        const err = new Error('Access denied. You are not the assigned Class Teacher for this class and section.');
+        const err = new Error('Access denied. You are not the assigned Section Teacher for this class and section.');
         err.statusCode = 403;
         throw err;
       }
@@ -648,7 +744,7 @@ class TeacherResultService {
       targetSec = ctSections[0];
     }
 
-    const [config, allExamsInYear, classSubjects, enrolledCount, submissions, examResults, finalResults] = await Promise.all([
+    const [config, allExamsInYear, classSubjects, enrolledCount, submissions, assignments, examResults, finalResults] = await Promise.all([
       SchoolResultConfigService.getOrCreateConfig(schoolId),
       ExaminationInfo.find({
         schoolId,
@@ -677,6 +773,13 @@ class TeacherResultService {
         academicYearRef: ayId,
         classRef: targetSec.classRef,
         sectionRef: targetSec._id
+      }).lean(),
+      SubjectTeacherAssignmentInfo.find({
+        schoolId,
+        academicYearRef: ayId,
+        classRef: targetSec.classRef,
+        sectionRef: targetSec._id,
+        status: 'ACTIVE'
       }).lean(),
       ExaminationResultInfo.find({
         schoolId,
@@ -715,40 +818,59 @@ class TeacherResultService {
     submissions.forEach(s => {
       subMap.set(`${s.examinationRef ? s.examinationRef.toString() : 'NULL'}_${s.subjectRef.toString()}_${s.entryType}`, s);
     });
+    const assignBySubject = new Map();
+    assignments.forEach(a => assignBySubject.set(a.subjectRef.toString(), a));
 
+    const secTeacherLabel = targetSec.sectionTeacherName || 'Assigned Section Teacher';
     const pendingItems = [];
-    const expectedCount = config?.academicFinalRule?.expectedExamCount ?? 3;
+    const pendingDetails = [];
+    const expectedCount = Math.max(3, Number(config?.academicFinalRule?.expectedExamCount) || 3);
 
     if (enrolledCount === 0) {
-      pendingItems.push('No active enrolled students found in this section.');
+      pendingItems.push('No active enrolled students found in this section (Pending with Admin).');
+      pendingDetails.push({ item: 'Enroll students', status: 'EMPTY', pendingWith: 'Admin' });
     }
 
     if (classExams.length < expectedCount) {
       pendingItems.push(
-        `Configured examinations (${classExams.length}) is fewer than expected (${expectedCount}) for final academic result.`
+        `Configured examinations (${classExams.length}) is fewer than the required minimum (${expectedCount}) for Final Academic Result (Pending with Admin).`
       );
+      pendingDetails.push({ item: `Configure at least ${expectedCount} examinations`, status: 'PENDING', pendingWith: 'Admin' });
     }
 
     for (const ex of classExams) {
       if (ex.status !== 'COMPLETED') {
-        pendingItems.push(`Examination "${ex.examinationName}" is '${ex.status}' (must be COMPLETED).`);
+        pendingItems.push(`Examination "${ex.examinationName}" is '${ex.status}' — must be COMPLETED (Pending with Admin).`);
+        pendingDetails.push({ item: `Mark ${ex.examinationName} COMPLETED`, status: ex.status, pendingWith: 'Admin' });
       }
 
       const exSubs = examSubjectsAll.filter(es => es.examinationRef.toString() === ex._id.toString());
       if (exSubs.length === 0) {
-        pendingItems.push(`Examination "${ex.examinationName}" has no configured subjects for ${targetSec.className}.`);
+        pendingItems.push(`Examination "${ex.examinationName}" has no configured subjects for ${targetSec.className} (Pending with Admin).`);
+        pendingDetails.push({ item: `${ex.examinationName} subjects`, status: 'NOT_CONFIGURED', pendingWith: 'Admin' });
       }
       for (const es of exSubs) {
         const entryType = es.subjectType === 'CO_CURRICULAR' ? 'CO_CURRICULAR_TERM' : 'EXAM_ACADEMIC';
         const sub = subMap.get(`${ex._id.toString()}_${es.subjectRef.toString()}_${entryType}`);
         if (!sub || sub.status !== 'VERIFIED') {
-          pendingItems.push(`${ex.examinationName} - ${es.subjectName}: ${sub ? sub.status : 'NOT_SUBMITTED'}`);
+          const assign = assignBySubject.get(es.subjectRef.toString());
+          const stStr = sub ? sub.status : 'NOT_SUBMITTED';
+          const pendingWith =
+            stStr === 'SUBMITTED'
+              ? `Section Teacher: ${secTeacherLabel}`
+              : `Subject Teacher: ${assign?.teacherName || 'Unassigned (ask Admin)'}`;
+          pendingItems.push(`${ex.examinationName} - ${es.subjectName}: ${getWorkflowStatusLabel(stStr)} (Pending with ${pendingWith})`);
+          pendingDetails.push({ item: `${ex.examinationName} - ${es.subjectName}`, status: stStr, pendingWith });
         }
       }
 
-      const exResCount = examResults.filter(r => r.examinationRef.toString() === ex._id.toString()).length;
-      if (exResCount < enrolledCount || enrolledCount === 0) {
-        pendingItems.push(`Examination result for "${ex.examinationName}" not generated for all students (${exResCount}/${enrolledCount}).`);
+      const thisExamResults = examResults.filter(r => r.examinationRef.toString() === ex._id.toString());
+      if (thisExamResults.length < enrolledCount || enrolledCount === 0) {
+        pendingItems.push(`Term marksheet for "${ex.examinationName}" not generated for all students (${thisExamResults.length}/${enrolledCount}) — Pending with Section Teacher: ${secTeacherLabel}.`);
+        pendingDetails.push({ item: `Generate ${ex.examinationName} marksheet`, status: 'NOT_GENERATED', pendingWith: `Section Teacher: ${secTeacherLabel}` });
+      } else if (thisExamResults.some(r => ['RETURNED_TO_SECTION_TEACHER', 'RETURNED'].includes(r.status))) {
+        pendingItems.push(`Term marksheet for "${ex.examinationName}" was sent back for correction — Pending with Section Teacher: ${secTeacherLabel}.`);
+        pendingDetails.push({ item: `${ex.examinationName} returned marksheet`, status: 'RETURNED_TO_SECTION_TEACHER', pendingWith: `Section Teacher: ${secTeacherLabel}` });
       }
     }
 
@@ -757,7 +879,14 @@ class TeacherResultService {
     for (const cs of extraSubjects) {
       const sub = subMap.get(`NULL_${cs.subjectRef.toString()}_EXTRA_COMPONENT`);
       if (!sub || sub.status !== 'VERIFIED') {
-        pendingItems.push(`Extra/Project Component - ${cs.subjectName}: ${sub ? sub.status : 'NOT_SUBMITTED'}`);
+        const assign = assignBySubject.get(cs.subjectRef.toString());
+        const stStr = sub ? sub.status : 'NOT_SUBMITTED';
+        const pendingWith =
+          stStr === 'SUBMITTED'
+            ? `Section Teacher: ${secTeacherLabel}`
+            : `Subject Teacher: ${assign?.teacherName || 'Unassigned (ask Admin)'}`;
+        pendingItems.push(`Extra/Project Component - ${cs.subjectName}: ${getWorkflowStatusLabel(stStr)} (Pending with ${pendingWith})`);
+        pendingDetails.push({ item: `Extra/Project - ${cs.subjectName}`, status: stStr, pendingWith });
       }
     }
 
@@ -767,15 +896,26 @@ class TeacherResultService {
       for (const cs of ccSubjects) {
         const sub = subMap.get(`NULL_${cs.subjectRef.toString()}_CO_CURRICULAR_FINAL`);
         if (!sub || sub.status !== 'VERIFIED') {
-          pendingItems.push(`Final Co-curricular Grade - ${cs.subjectName}: ${sub ? sub.status : 'NOT_SUBMITTED'}`);
+          const assign = assignBySubject.get(cs.subjectRef.toString());
+          const stStr = sub ? sub.status : 'NOT_SUBMITTED';
+          const pendingWith =
+            stStr === 'SUBMITTED'
+              ? `Section Teacher: ${secTeacherLabel}`
+              : `Subject Teacher: ${assign?.teacherName || 'Unassigned (ask Admin)'}`;
+          pendingItems.push(`Final Co-curricular Grade - ${cs.subjectName}: ${getWorkflowStatusLabel(stStr)} (Pending with ${pendingWith})`);
+          pendingDetails.push({ item: `Final Co-curricular - ${cs.subjectName}`, status: stStr, pendingWith });
         }
       }
     }
+
+    const sectionBatchStatus = finalResults.length > 0 ? finalResults[0].status : 'NOT_GENERATED';
+    const workflowHistory = finalResults.length > 0 ? getEffectiveWorkflowHistory(finalResults[0]) : [];
 
     return {
       selectedAcademicYear: selectedYear,
       availableAcademicYears: academicYears,
       classTeacherSections: ctSections,
+      sectionTeacherSections: ctSections,
       selectedSection: targetSec,
       examinations: classExams,
       classSubjects,
@@ -785,14 +925,19 @@ class TeacherResultService {
         enrolledCount,
         examsCount: classExams.length,
         expectedExamCount: expectedCount,
-        pendingItems
+        pendingItems,
+        pendingDetails
       },
+      sectionBatchStatus,
+      sectionBatchStatusLabel:
+        sectionBatchStatus === 'NOT_GENERATED' ? 'Not Generated' : getWorkflowStatusLabel(sectionBatchStatus),
+      workflowHistory,
       results: finalResults
     };
   }
 
   /**
-   * 6. Generate Comprehensive Final Academic Results (Class Teacher Only)
+   * 6. Generate Comprehensive Final Academic Results (Step 2: Section Teacher Only)
    */
   static async generateFinalResults({ user, academicYearId, classId, sectionId }) {
     const schoolId = user.schoolId.toUpperCase();
@@ -820,11 +965,11 @@ class TeacherResultService {
       academicYearRef: ayId,
       classRef: sec.classRef,
       sectionRef: sec._id,
-      status: { $in: ['SUBMITTED_TO_HEAD_TEACHER', 'UNDER_REVIEW', 'APPROVED', 'PUBLISHED'] }
+      status: { $in: LOCKED_SECTION_RESULT_STATUSES }
     }).lean();
 
     if (locked) {
-      const err = new Error('Final results are locked while submitted, under review, approved, or published.');
+      const err = new Error('This section final marksheet is submitted forward and locked. Ask the Class Teacher to send it back first.');
       err.statusCode = 403;
       throw err;
     }
@@ -1013,6 +1158,14 @@ class TeacherResultService {
 
       const prev = existingFinalMap.get(stuIdStr);
       const nextVersion = prev ? (prev.version || 1) + 1 : 1;
+      const genEvent = buildWorkflowEvent({
+        step: 2,
+        action: 'SECTION_MARKSHEET_GENERATED',
+        fromStatus: prev?.status || '',
+        toStatus: 'GENERATED',
+        user,
+        assignmentRole: 'Section Teacher'
+      });
 
       const saved = await FinalAcademicResultInfo.findOneAndUpdate(
         {
@@ -1056,6 +1209,9 @@ class TeacherResultService {
             generatedByUserRef: user._id,
             generatedByEmployeeRef: employeeRef,
             generatedAt: new Date()
+          },
+          $push: {
+            workflowHistory: genEvent
           }
         },
         { upsert: true, new: true }
@@ -1097,14 +1253,14 @@ class TeacherResultService {
       throw err;
     }
 
-    const isCT = await TeacherAccessService.isClassTeacherForSection({
+    const isSecT = await TeacherAccessService.isSectionTeacherForSection({
       schoolId,
       employeeRef,
       classId: result.classRef,
       sectionId: result.sectionRef
     });
-    if (!isCT) {
-      const err = new Error('Access denied. Only the Class Teacher can manage final remarks.');
+    if (!isSecT) {
+      const err = new Error('Access denied. Only the assigned Section Teacher can manage section final remarks.');
       err.statusCode = 403;
       throw err;
     }
@@ -1129,8 +1285,8 @@ class TeacherResultService {
       return { success: true, suggestedRemark };
     }
 
-    if (['SUBMITTED_TO_HEAD_TEACHER', 'UNDER_REVIEW', 'APPROVED', 'PUBLISHED'].includes(result.status)) {
-      const err = new Error('Cannot modify remarks on a submitted, under review, approved, or published final result.');
+    if (LOCKED_SECTION_RESULT_STATUSES.includes(result.status)) {
+      const err = new Error('Cannot modify remarks once the section final marksheet has been submitted forward.');
       err.statusCode = 403;
       throw err;
     }
@@ -1143,78 +1299,107 @@ class TeacherResultService {
   }
 
   /**
-   * 8. Submit Final Results to Head Teacher
+   * 8. Submit Section Final Marksheet to Class Teacher (Step 2 -> Step 3)
    */
   static async submitFinalResultsToHeadTeacher({ user, academicYearId, classId, sectionId }) {
     const schoolId = user.schoolId.toUpperCase();
     const schoolRef = user.schoolRef;
     const employeeRef = user.employeeRef?._id || user.employeeRef;
 
-    const { selectedYear } = await TeacherService.resolveAcademicYear(schoolId, academicYearId);
-    if (!selectedYear) throw new Error('Academic year not found.');
-
-    const isCT = await TeacherAccessService.isClassTeacherForSection({
-      schoolId,
-      employeeRef,
+    const context = await this.getFinalResultContext({
+      user,
+      academicYearId,
       classId,
       sectionId
     });
-    if (!isCT) {
-      const err = new Error('Access denied. Only the Class Teacher can submit final results.');
+    if (!context.selectedAcademicYear) throw new Error('Academic year not found.');
+
+    if (!context.readiness.isReady) {
+      const err = new Error(
+        `All required exams and subject marks must be complete before submitting to Class Teacher. Pending: ${context.readiness.pendingItems.join('; ')}`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const ayId = context.selectedAcademicYear._id;
+    const sec = context.selectedSection;
+
+    const isSecT = await TeacherAccessService.isSectionTeacherForSection({
+      schoolId,
+      employeeRef,
+      classId: sec.classRef,
+      sectionId: sec._id
+    });
+    if (!isSecT) {
+      const err = new Error('Access denied. Only the assigned Section Teacher can submit the section final marksheet.');
       err.statusCode = 403;
       throw err;
     }
 
     const results = await FinalAcademicResultInfo.find({
       schoolId,
-      academicYearRef: selectedYear._id,
-      classRef: classId,
-      sectionRef: sectionId
+      academicYearRef: ayId,
+      classRef: sec.classRef,
+      sectionRef: sec._id
     });
 
     if (results.length === 0) {
-      const err = new Error('Please generate final academic results before submitting to the Head Teacher.');
+      const err = new Error('Please generate final academic results before submitting to the Class Teacher.');
       err.statusCode = 400;
       throw err;
     }
 
-    if (results.some(r => ['SUBMITTED_TO_HEAD_TEACHER', 'UNDER_REVIEW', 'APPROVED', 'PUBLISHED'].includes(r.status))) {
-      const err = new Error('Final results are already submitted, under review, approved, or published.');
+    if (results.some(r => LOCKED_SECTION_RESULT_STATUSES.includes(r.status))) {
+      const err = new Error('Section final marksheet has already been submitted to the Class Teacher or further.');
       err.statusCode = 400;
       throw err;
     }
+
+    const now = new Date();
+    const subEvent = buildWorkflowEvent({
+      step: 2,
+      action: 'SUBMITTED_TO_CLASS_TEACHER',
+      fromStatus: results[0].status,
+      toStatus: 'SUBMITTED_TO_CLASS_TEACHER',
+      user,
+      assignmentRole: 'Section Teacher',
+      at: now
+    });
 
     await FinalAcademicResultInfo.updateMany(
       {
         schoolId,
-        academicYearRef: selectedYear._id,
-        classRef: classId,
-        sectionRef: sectionId,
-        status: { $in: ['GENERATED', 'RETURNED'] }
+        academicYearRef: ayId,
+        classRef: sec.classRef,
+        sectionRef: sec._id,
+        status: { $in: ['GENERATED', 'RETURNED_TO_SECTION_TEACHER', 'RETURNED'] }
       },
       {
         $set: {
-          status: 'SUBMITTED_TO_HEAD_TEACHER',
-          submittedByUserRef: user._id,
-          submittedAt: new Date(),
+          status: 'SUBMITTED_TO_CLASS_TEACHER',
+          sectionSubmittedByUserRef: user._id,
+          sectionSubmittedAt: now,
           returnReason: '',
           returnedByUserRef: null,
           returnedAt: null
+        },
+        $push: {
+          workflowHistory: subEvent
         }
       }
     );
 
-    const sec = await SectionInfo.findById(sectionId).lean();
-    const htUsers = await UserInfo.find({ schoolId, roleCode: 'HEAD_TEACHER', status: 'ACTIVE' }).lean();
+    const ctUsers = await TeacherMarksService.findClassTeacherUsers(schoolId, sec.classRef, sec._id);
     const teacherName = user.employeeRef?.fullName || user.fullName || user.userId;
 
-    for (const ht of htUsers) {
+    for (const ct of ctUsers) {
       await TeacherMarksService.notifyUser({
         schoolRef,
         schoolId,
-        targetUser: ht,
-        title: 'Final Academic Results Submitted for Review',
-        message: `${teacherName} submitted Final Academic Results for ${sec?.className || ''} - ${sec?.sectionName || ''} (${results.length} students).`,
+        targetUser: ct,
+        title: 'Section Final Marksheet Submitted to Class Teacher',
+        message: `${teacherName} (Section Teacher) submitted the Final Academic Marksheet for ${sec.className} - ${sec.sectionName} (${results.length} students). Next step: Class Teacher check & submission to Head Teacher.`,
         type: 'info'
       });
     }
@@ -1222,18 +1407,475 @@ class TeacherResultService {
     await TeacherMarksService.logAudit({
       schoolRef,
       schoolId,
-      academicYearRef: selectedYear._id,
-      classRef: classId,
-      sectionRef: sectionId,
-      action: 'FINAL_RESULT_SUBMITTED',
-      details: `Submitted Final Academic Results for ${sec?.className || ''} - ${sec?.sectionName || ''}`,
+      academicYearRef: ayId,
+      classRef: sec.classRef,
+      sectionRef: sec._id,
+      action: 'FINAL_RESULT_SUBMITTED_TO_CLASS_TEACHER',
+      details: `Section Teacher submitted Final Academic Results for ${sec.className} - ${sec.sectionName} to Class Teacher`,
       user
     });
 
     return {
       success: true,
       submittedCount: results.length,
-      message: 'Final academic results submitted to Head Teacher for review.'
+      status: 'SUBMITTED_TO_CLASS_TEACHER',
+      message: `Final marksheet (${sec.className} - ${sec.sectionName}) submitted to Class Teacher.`
+    };
+  }
+
+  /**
+   * Step 3 (Class Teacher): Context for checking all sections of assigned classes
+   */
+  static async getClassTeacherResultsContext({
+    user,
+    academicYearId,
+    type = 'FINAL',
+    examinationId,
+    classId
+  }) {
+    const schoolId = user.schoolId.toUpperCase();
+    const employeeRef = user.employeeRef?._id || user.employeeRef;
+
+    const { selectedYear, academicYears } = await TeacherService.resolveAcademicYear(schoolId, academicYearId);
+    const ctClasses = await TeacherService.getClassTeacherClassesList(schoolId, employeeRef);
+
+    if (ctClasses.length === 0) {
+      const err = new Error('Access denied. Only assigned Class Teachers can review class-level marksheets.');
+      err.statusCode = 403;
+      throw err;
+    }
+
+    const normType = (type || 'FINAL').toUpperCase() === 'EXAMINATION' ? 'EXAMINATION' : 'FINAL';
+    const targetClass = ctClasses.find(c => c._id.toString() === String(classId)) || ctClasses[0];
+
+    if (!selectedYear) {
+      return {
+        selectedAcademicYear: null,
+        availableAcademicYears: academicYears,
+        classTeacherClasses: ctClasses,
+        selectedClass: targetClass,
+        examinations: [],
+        selectedExamination: null,
+        sections: [],
+        canSubmitToHeadTeacher: false,
+        pendingItems: []
+      };
+    }
+
+    const ayId = selectedYear._id;
+    const examsInYear = await ExaminationInfo.find({
+      schoolId,
+      academicYearRef: ayId,
+      status: { $ne: 'CANCELLED' }
+    })
+      .sort({ startDate: 1, createdAt: 1 })
+      .lean();
+
+    const examClassDocs = await ExaminationClassInfo.find({
+      schoolId,
+      examinationRef: { $in: examsInYear.map(e => e._id) },
+      classRef: targetClass._id,
+      status: 'ACTIVE'
+    }).lean();
+
+    const allowedExamIds = new Set(examClassDocs.map(ec => ec.examinationRef.toString()));
+    const relevantExams = examsInYear.filter(e => allowedExamIds.has(e._id.toString()));
+    const targetExam =
+      normType === 'EXAMINATION'
+        ? relevantExams.find(e => e._id.toString() === String(examinationId)) || relevantExams[0] || null
+        : null;
+
+    if (normType === 'EXAMINATION' && !targetExam) {
+      return {
+        selectedAcademicYear: selectedYear,
+        availableAcademicYears: academicYears,
+        classTeacherClasses: ctClasses,
+        selectedClass: targetClass,
+        examinations: [],
+        selectedExamination: null,
+        sections: [],
+        canSubmitToHeadTeacher: false,
+        pendingItems: ['No examinations configured for this class yet (Pending with Admin).']
+      };
+    }
+
+    const ResultModel = normType === 'EXAMINATION' ? ExaminationResultInfo : FinalAcademicResultInfo;
+    const sectionIds = (targetClass.sections || []).map(s => s._id);
+
+    const [enrollmentsAgg, resultDocs] = await Promise.all([
+      StudentEnrollmentInfo.aggregate([
+        {
+          $match: {
+            schoolId,
+            academicYearRef: ayId,
+            classRef: targetClass._id,
+            sectionRef: { $in: sectionIds },
+            status: 'ACTIVE'
+          }
+        },
+        { $group: { _id: '$sectionRef', count: { $sum: 1 } } }
+      ]),
+      ResultModel.find({
+        schoolId,
+        academicYearRef: ayId,
+        classRef: targetClass._id,
+        sectionRef: { $in: sectionIds },
+        ...(normType === 'EXAMINATION' ? { examinationRef: targetExam._id } : {})
+      })
+        .sort({ rollNumber: 1, studentName: 1 })
+        .lean()
+    ]);
+
+    const enrolledMap = new Map(enrollmentsAgg.map(a => [a._id.toString(), a.count]));
+    const docsBySection = new Map();
+    for (const d of resultDocs) {
+      const k = d.sectionRef.toString();
+      if (!docsBySection.has(k)) docsBySection.set(k, []);
+      docsBySection.get(k).push(d);
+    }
+
+    const pendingItems = [];
+    const sections = [];
+    let hasReadyToForwardSection = false;
+    let hasIncompletePopulatedSection = false;
+
+    for (const sec of targetClass.sections || []) {
+      const secIdStr = sec._id.toString();
+      const enrolledCount = enrolledMap.get(secIdStr) || 0;
+      const rows = docsBySection.get(secIdStr) || [];
+      const secTeacherName = sec.sectionTeacherName || targetClass.classTeacherName || 'Assigned Section Teacher';
+
+      const status = rows.length > 0 ? rows[0].status : 'NOT_GENERATED';
+      const statusLabel = status === 'NOT_GENERATED' ? 'Not Generated' : getWorkflowStatusLabel(status);
+      const passCount = rows.filter(r => r.resultStatus === 'PASS').length;
+      const avgPct =
+        rows.length > 0
+          ? Math.round(
+              (rows.reduce((s, r) => s + (Number(normType === 'EXAMINATION' ? r.percentage : r.finalPercentage) || 0), 0) /
+                rows.length) *
+                100
+            ) / 100
+          : 0;
+
+      let pendingWith = '';
+      let isReadyAtClassTeacher = false;
+      let isAlreadyForwarded = false;
+
+      if (enrolledCount === 0) {
+        pendingWith = 'No enrolled students in this section';
+      } else if (rows.length < enrolledCount || status === 'NOT_GENERATED') {
+        pendingWith = `Section Teacher: ${secTeacherName} (Verify subjects & generate section marksheet)`;
+        pendingItems.push(`${targetClass.className} - ${sec.sectionName}: Not yet generated (Pending with Section Teacher: ${secTeacherName})`);
+        hasIncompletePopulatedSection = true;
+      } else if (['GENERATED', 'RETURNED_TO_SECTION_TEACHER', 'RETURNED'].includes(status)) {
+        pendingWith = `Section Teacher: ${secTeacherName} (Submit section marksheet to Class Teacher)`;
+        pendingItems.push(`${targetClass.className} - ${sec.sectionName}: ${statusLabel} (Pending with Section Teacher: ${secTeacherName})`);
+        hasIncompletePopulatedSection = true;
+      } else if (['SUBMITTED_TO_CLASS_TEACHER', 'RETURNED_TO_CLASS_TEACHER'].includes(status)) {
+        pendingWith = `Class Teacher: ${targetClass.classTeacherName || 'You'} (Ready to review & submit to Head Teacher)`;
+        isReadyAtClassTeacher = true;
+        hasReadyToForwardSection = true;
+      } else if (['SUBMITTED_TO_HEAD_TEACHER', 'UNDER_REVIEW', 'RETURNED_TO_HEAD_TEACHER'].includes(status)) {
+        pendingWith = 'Head Teacher';
+        isAlreadyForwarded = true;
+      } else if (['SUBMITTED_TO_ADMIN', 'APPROVED'].includes(status)) {
+        pendingWith = 'School Administrator';
+        isAlreadyForwarded = true;
+      } else if (status === 'PUBLISHED') {
+        pendingWith = 'Published (Office Staff read-only)';
+        isAlreadyForwarded = true;
+      }
+
+      sections.push({
+        sectionId: sec._id,
+        sectionCode: sec.sectionCode,
+        sectionName: sec.sectionName,
+        sectionTeacherName: secTeacherName,
+        enrolledCount,
+        studentCount: rows.length,
+        passCount,
+        averagePercentage: avgPct,
+        status,
+        statusLabel,
+        pendingWith,
+        isReadyAtClassTeacher,
+        isAlreadyForwarded,
+        returnReason: rows[0]?.returnReason || '',
+        workflowHistory: rows.length > 0 ? getEffectiveWorkflowHistory(rows[0]) : [],
+        results: rows
+      });
+    }
+
+    const canSubmitToHeadTeacher = !hasIncompletePopulatedSection && hasReadyToForwardSection;
+
+    return {
+      selectedAcademicYear: selectedYear,
+      availableAcademicYears: academicYears,
+      classTeacherClasses: ctClasses,
+      selectedClass: targetClass,
+      examinations: relevantExams,
+      selectedExamination: targetExam,
+      type: normType,
+      sections,
+      canSubmitToHeadTeacher,
+      pendingItems
+    };
+  }
+
+  /**
+   * Step 3 (Class Teacher): Submit all sections of class to Head Teacher
+   */
+  static async submitClassResultsToHeadTeacher({ user, academicYearId, type = 'FINAL', examinationId, classId }) {
+    const schoolId = user.schoolId.toUpperCase();
+    const schoolRef = user.schoolRef;
+    const employeeRef = user.employeeRef?._id || user.employeeRef;
+
+    const context = await this.getClassTeacherResultsContext({
+      user,
+      academicYearId,
+      type,
+      examinationId,
+      classId
+    });
+    if (!context.selectedAcademicYear) throw new Error('Academic year not found.');
+
+    const targetClass = context.selectedClass;
+    const isCT = await TeacherAccessService.isClassTeacherForClass({
+      schoolId,
+      employeeRef,
+      classId: targetClass._id
+    });
+    if (!isCT) {
+      const err = new Error('Access denied. Only the assigned Class Teacher for this class can submit to the Head Teacher.');
+      err.statusCode = 403;
+      throw err;
+    }
+
+    if (context.pendingItems.length > 0) {
+      const err = new Error(
+        `All sections must be verified and submitted by their Section Teachers first. Pending: ${context.pendingItems.join('; ')}`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const readySectionIds = context.sections
+      .filter(s => s.isReadyAtClassTeacher)
+      .map(s => s.sectionId);
+    if (readySectionIds.length === 0) {
+      const err = new Error('No sections are pending Class Teacher submission to Head Teacher.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const normType = context.type;
+    const ResultModel = normType === 'EXAMINATION' ? ExaminationResultInfo : FinalAcademicResultInfo;
+    const ayId = context.selectedAcademicYear._id;
+    const now = new Date();
+
+    const stepEvent = buildWorkflowEvent({
+      step: 3,
+      action: 'SUBMITTED_TO_HEAD_TEACHER',
+      fromStatus: 'SUBMITTED_TO_CLASS_TEACHER',
+      toStatus: 'SUBMITTED_TO_HEAD_TEACHER',
+      user,
+      assignmentRole: 'Class Teacher',
+      at: now
+    });
+
+    const filter = {
+      schoolId,
+      academicYearRef: ayId,
+      classRef: targetClass._id,
+      sectionRef: { $in: readySectionIds },
+      status: { $in: ['SUBMITTED_TO_CLASS_TEACHER', 'RETURNED_TO_CLASS_TEACHER'] }
+    };
+    if (normType === 'EXAMINATION') {
+      filter.examinationRef = context.selectedExamination._id;
+    }
+
+    const upd = await ResultModel.updateMany(filter, {
+      $set: {
+        status: 'SUBMITTED_TO_HEAD_TEACHER',
+        submittedByUserRef: user._id,
+        submittedAt: now,
+        returnReason: '',
+        returnedByUserRef: null,
+        returnedAt: null
+      },
+      $push: {
+        workflowHistory: stepEvent
+      }
+    });
+
+    const htUsers = await UserInfo.find({ schoolId, roleCode: 'HEAD_TEACHER', status: 'ACTIVE' }).lean();
+    const teacherName = user.employeeRef?.fullName || user.fullName || user.userId;
+    const scopeLabel =
+      normType === 'EXAMINATION'
+        ? `${context.selectedExamination?.examinationName || 'Examination'} (${targetClass.className} — ${readySectionIds.length} section(s))`
+        : `Final Academic Marksheet (${targetClass.className} — ${readySectionIds.length} section(s))`;
+
+    for (const ht of htUsers) {
+      await TeacherMarksService.notifyUser({
+        schoolRef,
+        schoolId,
+        targetUser: ht,
+        title: `${normType === 'EXAMINATION' ? 'Examination' : 'Final'} Marksheets Submitted to Head Teacher`,
+        message: `${teacherName} (Class Teacher) verified all sections and submitted ${scopeLabel}. Next step: Head Teacher review & forward to Admin.`,
+        type: 'info'
+      });
+    }
+
+    await TeacherMarksService.logAudit({
+      schoolRef,
+      schoolId,
+      academicYearRef: ayId,
+      examinationRef: normType === 'EXAMINATION' ? context.selectedExamination._id : null,
+      classRef: targetClass._id,
+      action: normType === 'EXAMINATION' ? 'EXAM_RESULT_SUBMITTED_TO_HEAD_TEACHER' : 'FINAL_RESULT_SUBMITTED_TO_HEAD_TEACHER',
+      details: `Class Teacher submitted ${scopeLabel} (${upd.modifiedCount} student records) to Head Teacher`,
+      user
+    });
+
+    return {
+      success: true,
+      submittedCount: upd.modifiedCount,
+      sectionsCount: readySectionIds.length,
+      message: `${scopeLabel} submitted to Head Teacher for review.`
+    };
+  }
+
+  /**
+   * Step 3 (Class Teacher): Send back 1 level to Section Teacher with mandatory reason
+   */
+  static async returnSectionFromClassTeacher({
+    user,
+    academicYearId,
+    type = 'FINAL',
+    examinationId,
+    classId,
+    sectionId,
+    reason
+  }) {
+    const cleanReason = typeof reason === 'string' ? reason.trim() : '';
+    if (!cleanReason) {
+      const err = new Error('A mandatory reason is required when sending a section marksheet back to the Section Teacher.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const schoolId = user.schoolId.toUpperCase();
+    const schoolRef = user.schoolRef;
+    const employeeRef = user.employeeRef?._id || user.employeeRef;
+
+    const { selectedYear } = await TeacherService.resolveAcademicYear(schoolId, academicYearId);
+    if (!selectedYear) throw new Error('Academic year not found.');
+
+    const isCT = await TeacherAccessService.isClassTeacherForClass({
+      schoolId,
+      employeeRef,
+      classId
+    });
+    if (!isCT) {
+      const err = new Error('Access denied. Only the assigned Class Teacher can send back a section marksheet.');
+      err.statusCode = 403;
+      throw err;
+    }
+
+    const normType = (type || 'FINAL').toUpperCase() === 'EXAMINATION' ? 'EXAMINATION' : 'FINAL';
+    const ResultModel = normType === 'EXAMINATION' ? ExaminationResultInfo : FinalAcademicResultInfo;
+
+    const baseFilter = {
+      schoolId,
+      academicYearRef: selectedYear._id,
+      classRef: classId,
+      sectionRef: sectionId
+    };
+    if (normType === 'EXAMINATION') baseFilter.examinationRef = examinationId;
+
+    const existing = await ResultModel.find(baseFilter).lean();
+    if (existing.length === 0) {
+      const err = new Error('No section marksheet records found.');
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const returnable = existing.filter(r =>
+      ['SUBMITTED_TO_CLASS_TEACHER', 'RETURNED_TO_CLASS_TEACHER'].includes(r.status)
+    );
+    if (returnable.length === 0) {
+      const err = new Error('Only marksheets currently at Class Teacher level can be sent back to the Section Teacher.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const now = new Date();
+    const retEvent = buildWorkflowEvent({
+      step: 3,
+      action: 'RETURNED_TO_SECTION_TEACHER',
+      fromStatus: returnable[0].status,
+      toStatus: 'RETURNED_TO_SECTION_TEACHER',
+      user,
+      assignmentRole: 'Class Teacher',
+      reason: cleanReason,
+      at: now
+    });
+
+    const upd = await ResultModel.updateMany(
+      {
+        ...baseFilter,
+        status: { $in: ['SUBMITTED_TO_CLASS_TEACHER', 'RETURNED_TO_CLASS_TEACHER'] }
+      },
+      {
+        $set: {
+          status: 'RETURNED_TO_SECTION_TEACHER',
+          returnedByUserRef: user._id,
+          returnedAt: now,
+          returnReason: cleanReason
+        },
+        $push: {
+          workflowHistory: retEvent
+        }
+      }
+    );
+
+    const [sec, secTeachers] = await Promise.all([
+      SectionInfo.findById(sectionId).lean(),
+      TeacherMarksService.findSectionTeacherUsers(schoolId, classId, sectionId)
+    ]);
+
+    const scopeLabel =
+      normType === 'EXAMINATION'
+        ? `${existing[0].examinationName} (${sec?.className || ''} - ${sec?.sectionName || ''})`
+        : `Final Academic Marksheet (${sec?.className || ''} - ${sec?.sectionName || ''})`;
+
+    for (const st of secTeachers) {
+      await TeacherMarksService.notifyUser({
+        schoolRef,
+        schoolId,
+        targetUser: st,
+        title: `${normType === 'EXAMINATION' ? 'Examination' : 'Final'} Marksheet Sent Back by Class Teacher`,
+        message: `Class Teacher sent back ${scopeLabel}. Reason: ${cleanReason}`,
+        type: 'warning'
+      });
+    }
+
+    await TeacherMarksService.logAudit({
+      schoolRef,
+      schoolId,
+      academicYearRef: selectedYear._id,
+      examinationRef: normType === 'EXAMINATION' ? examinationId : null,
+      classRef: classId,
+      sectionRef: sectionId,
+      action: normType === 'EXAMINATION' ? 'EXAM_RESULT_RETURNED_TO_SECTION_TEACHER' : 'FINAL_RESULT_RETURNED_TO_SECTION_TEACHER',
+      details: `Class Teacher sent back ${scopeLabel} to Section Teacher. Reason: ${cleanReason}`,
+      user
+    });
+
+    return {
+      success: true,
+      returnedCount: upd.modifiedCount,
+      message: `${scopeLabel} sent back to Section Teacher for correction.`
     };
   }
 

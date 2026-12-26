@@ -64,14 +64,16 @@ router.get('/marks-entry-monitoring', HeadTeacherController.getMarksEntryMonitor
 router.get('/marks-entry-monitoring/details', HeadTeacherController.getMarksEntryMonitoringDetails);
 
 // ==========================================
-// RESULT REVIEW, APPROVAL, RETURN & PUBLISHING
+// STEP 4 — RESULT REVIEW, SEND BACK & FORWARD TO ADMIN
 // ==========================================
+const headTeacherOnly = authorizeRoles('HEAD_TEACHER');
 router.get('/results/batches', HeadTeacherController.listResultBatches);
 router.get('/results/details', HeadTeacherController.getResultBatchDetails);
-router.post('/results/review', HeadTeacherController.markResultUnderReview);
-router.post('/results/approve', HeadTeacherController.approveResultBatch);
-router.post('/results/return', HeadTeacherController.returnResultBatch);
-router.post('/results/publish', HeadTeacherController.publishResultBatch);
+router.post('/results/review', headTeacherOnly, HeadTeacherController.markResultUnderReview);
+router.post('/results/approve', headTeacherOnly, HeadTeacherController.approveResultBatch);
+router.post('/results/forward', headTeacherOnly, HeadTeacherController.approveResultBatch);
+router.post('/results/return', headTeacherOnly, HeadTeacherController.returnResultBatch);
+router.post('/results/publish', headTeacherOnly, HeadTeacherController.publishResultBatch);
 router.get('/results/examination/:resultId/pdf', HeadTeacherController.downloadExaminationResultPdf);
 router.get('/results/final/:finalResultId/pdf', HeadTeacherController.downloadFinalResultPdf);
 

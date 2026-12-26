@@ -1,4 +1,7 @@
 const mongoose = require('mongoose');
+const { createWorkflowHistorySchema } = require('../utils/marksheetWorkflow');
+
+const workflowHistorySubSchema = createWorkflowHistorySchema();
 
 const marksSubmissionInfoSchema = new mongoose.Schema({
   schoolRef: {
@@ -149,6 +152,10 @@ const marksSubmissionInfoSchema = new mongoose.Schema({
   updatedAfterSubmissionAt: {
     type: Date,
     default: null
+  },
+  workflowHistory: {
+    type: [workflowHistorySubSchema],
+    default: []
   }
 }, {
   timestamps: true,

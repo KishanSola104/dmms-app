@@ -1,5 +1,18 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import DashboardLayout from '../../components/DashboardLayout';
+import EmailVerificationField from '../../components/EmailVerificationField';
+import FieldError from '../../components/FieldError';
+import ConfirmationCodeModal from '../../components/admin/ConfirmationCodeModal';
+import {
+  ALLOWED_DESIGNATIONS,
+  validateSchoolName,
+  validatePersonName,
+  validateMobileNumber,
+  validateSchoolContactNumber,
+  validateEmailFormat,
+  validateDesignation,
+  splitDesignationForForm
+} from '../../utils/validation';
 import { useSchoolAuth } from '../../context/SchoolAuthContext';
 import api from '../../services/api';
 import {
@@ -49,6 +62,237 @@ const SchoolProfilePage = () => {
   // Result & Grading Configuration State
   const [resultConfig, setResultConfig] = useState(null);
   const [savingConfig, setSavingConfig] = useState(false);
+  const [policyErrors, setPolicyErrors] = useState({});
+  const [profileErrors, setProfileErrors] = useState({});
+  const [gradeDeleteModal, setGradeDeleteModal] = useState({
+    isOpen: false,
+    category: 'SCHOLASTIC',
+    targetRecordId: '',
+    targetLabel: '',
+    gradeId: '',
+    gradeCode: ''
+  });
+
+  // Sanitize keyboard-typed numeric inputs (allow empty while typing, zero leading zeros like 03 / 040 / 0100)
+  const sanitizeNumericText = (raw, { allowDecimal = false } = {}) => {
+    const str = String(raw ?? '').trim();
+    if (str === '') return '';
+    if (!allowDecimal) {
+      const digits = str.replace(/\D/g, '');
+      if (digits === '') return '';
+      return digits.replace(/^0+(?=\d)/, '');
+    }
+    let cleaned = str.replace(/[^0-9.]/g, '');
+    const dotIdx = cleaned.indexOf('.');
+    if (dotIdx !== -1) {
+      const intPartRaw = cleaned.slice(0, dotIdx);
+      const fracPart = cleaned.slice(dotIdx + 1).replace(/\./g, '');
+      const intPart = intPartRaw === '' ? '0' : intPartRaw.replace(/^0+(?=\d)/, '');
+      cleaned = `${intPart}.${fracPart}`;
+    } else if (cleaned !== '') {
+      cleaned = cleaned.replace(/^0+(?=\d)/, '');
+    }
+    return cleaned;
+  };
+
+  const validateResultPolicy = (cfg) => {
+    const errs = {};
+    if (!cfg) return errs;
+
+    const divRaw = cfg.academicFinalRule?.termSumDivisor;
+    const divNum = Number(divRaw);
+    if (divRaw === '' || divRaw === null || divRaw === undefined || isNaN(divNum) || divNum < 1) {
+      errs.termSumDivisor = 'Term Sum Divisor must be at least 1.';
+    }
+
+    const cntRaw = cfg.academicFinalRule?.expectedExamCount;
+    const cntNum = Number(cntRaw);
+    if (
+      cntRaw === '' ||
+      cntRaw === null ||
+      cntRaw === undefined ||
+      isNaN(cntNum) ||
+      !Number.isInteger(cntNum) ||
+      cntNum < 3
+    ) {
+      errs.expectedExamCount = 'Expected Terms Count must be a whole number of at least 3.';
+    }
+
+    const passRaw = cfg.passingRules?.passingPercentage;
+    const passNum = Number(passRaw);
+    if (passRaw === '' || passRaw === null || passRaw === undefined || isNaN(passNum) || passNum < 0 || passNum > 100) {
+      errs.passingPercentage = 'Passing Percentage must be between 0 and 100.';
+    }
+
+    const bands = cfg.gradingScale || [];
+    if (bands.length === 0) {
+      errs.gradingScaleSummary = 'At least one scholastic grade band is required.';
+    } else {
+      const seenGrades = new Set();
+      const parsedBands = [];
+
+      bands.forEach((b, idx) => {
+        const g = String(b.grade || '').trim().toUpperCase();
+        if (!g) {
+          errs[`band_${idx}_grade`] = 'Required';
+        } else if (seenGrades.has(g)) {
+          errs[`band_${idx}_grade`] = 'Duplicate grade';
+        } else {
+          seenGrades.add(g);
+        }
+
+        const minR = b.minPercentage;
+        const maxR = b.maxPercentage;
+        const minN = Number(minR);
+        const maxN = Number(maxR);
+        const minInvalid = minR === '' || minR === null || minR === undefined || isNaN(minN) || minN < 0 || minN > 100;
+        const maxInvalid = maxR === '' || maxR === null || maxR === undefined || isNaN(maxN) || maxN < 0 || maxN > 100;
+
+        if (minInvalid) errs[`band_${idx}_min`] = '0–100';
+        if (maxInvalid) errs[`band_${idx}_max`] = '0–100';
+
+        if (!minInvalid && !maxInvalid) {
+          const minIncl = b.minInclusive !== false;
+          const maxIncl = !!b.maxInclusive;
+          if (minN > maxN || (minN === maxN && !(minIncl && maxIncl))) {
+            errs[`band_${idx}_min`] = 'Min > Max';
+            errs[`band_${idx}_max`] = 'Max < Min';
+            if (!errs.gradingScaleSummary) {
+              errs.gradingScaleSummary = `Grade '${g || `#${idx + 1}`}': Minimum (${minN}%) cannot be above Maximum (${maxN}%).`;
+            }
+          } else if (g) {
+            parsedBands.push({ grade: g, minPercentage: minN, maxPercentage: maxN, minInclusive: minIncl, maxInclusive: maxIncl });
+          }
+        }
+      });
+
+      if (!errs.gradingScaleSummary && parsedBands.length === bands.length) {
+        const sorted = [...parsedBands].sort(
+          (a, b) => a.minPercentage - b.minPercentage || a.maxPercentage - b.maxPercentage
+        );
+        if (sorted[0].minPercentage !== 0 || !sorted[0].minInclusive) {
+          errs.gradingScaleSummary = `Grade scale must start at 0% (inclusive) without gaps. Lowest band '${sorted[0].grade}' starts at ${sorted[0].minPercentage}%.`;
+        } else {
+          const highest = sorted[sorted.length - 1];
+          if (highest.maxPercentage !== 100 || !highest.maxInclusive) {
+            errs.gradingScaleSummary = `Grade scale must reach 100% (Max Incl. checked) without gaps. Highest band '${highest.grade}' ends at ${highest.maxPercentage}%.`;
+          } else {
+            for (let i = 0; i < sorted.length - 1; i++) {
+              const prev = sorted[i];
+              const curr = sorted[i + 1];
+              if (prev.maxPercentage > curr.minPercentage) {
+                errs.gradingScaleSummary = `Overlap between '${prev.grade}' (${prev.minPercentage}-${prev.maxPercentage}%) and '${curr.grade}' (${curr.minPercentage}-${curr.maxPercentage}%).`;
+                break;
+              }
+              if (prev.maxPercentage < curr.minPercentage) {
+                errs.gradingScaleSummary = `Gap between '${prev.grade}' (ends at ${prev.maxPercentage}%) and '${curr.grade}' (starts at ${curr.minPercentage}%).`;
+                break;
+              }
+              if (prev.maxInclusive && curr.minInclusive) {
+                errs.gradingScaleSummary = `Boundary ${curr.minPercentage}% is included in both '${prev.grade}' and '${curr.grade}'. Uncheck Max Incl. on '${prev.grade}' or Min Incl. on '${curr.grade}'.`;
+                break;
+              }
+              if (!prev.maxInclusive && !curr.minInclusive) {
+                errs.gradingScaleSummary = `Boundary ${curr.minPercentage}% is excluded from both '${prev.grade}' and '${curr.grade}'. Enable Max Incl. on '${prev.grade}' or Min Incl. on '${curr.grade}'.`;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const coOpts = cfg.coCurricularConfig?.gradeOptions || [];
+    const seenCo = new Set();
+    coOpts.forEach((opt, idx) => {
+      const g = String(opt.grade || '').trim().toUpperCase();
+      if (!g) errs[`co_${idx}_grade`] = 'Required';
+      else if (seenCo.has(g)) errs[`co_${idx}_grade`] = 'Duplicate';
+      else seenCo.add(g);
+
+      const pRaw = opt.points;
+      const pNum = Number(pRaw);
+      if (pRaw === '' || pRaw === null || pRaw === undefined || isNaN(pNum) || pNum < 0) {
+        errs[`co_${idx}_points`] = '>= 0';
+      }
+    });
+
+    return errs;
+  };
+
+  const tagSavedGradeKeys = (cfg) => {
+    if (!cfg) return cfg;
+    return {
+      ...cfg,
+      academicFinalRule: {
+        ...cfg.academicFinalRule,
+        termSumDivisor: cfg.academicFinalRule?.termSumDivisor !== undefined ? String(cfg.academicFinalRule.termSumDivisor) : '2',
+        expectedExamCount: cfg.academicFinalRule?.expectedExamCount !== undefined ? String(cfg.academicFinalRule.expectedExamCount) : '3'
+      },
+      passingRules: {
+        ...cfg.passingRules,
+        passingPercentage: cfg.passingRules?.passingPercentage !== undefined ? String(cfg.passingRules.passingPercentage) : '40'
+      },
+      gradingScale: (cfg.gradingScale || []).map((b) => ({
+        ...b,
+        minPercentage: b.minPercentage !== undefined && b.minPercentage !== null ? String(b.minPercentage) : '',
+        maxPercentage: b.maxPercentage !== undefined && b.maxPercentage !== null ? String(b.maxPercentage) : '',
+        _savedKey: b._id ? String(b._id) : String(b.grade || '').trim().toUpperCase()
+      })),
+      coCurricularConfig: cfg.coCurricularConfig
+        ? {
+            ...cfg.coCurricularConfig,
+            gradeOptions: (cfg.coCurricularConfig.gradeOptions || []).map((g) => ({
+              ...g,
+              points: g.points !== undefined && g.points !== null ? String(g.points) : '',
+              _savedKey: g._id ? String(g._id) : String(g.grade || '').trim().toUpperCase()
+            }))
+          }
+        : cfg.coCurricularConfig
+    };
+  };
+
+  const handleRequestDeleteGrade = (category, item, idx) => {
+    const list =
+      category === 'SCHOLASTIC'
+        ? resultConfig?.gradingScale || []
+        : resultConfig?.coCurricularConfig?.gradeOptions || [];
+
+    if (list.length <= 1) {
+      setFeedback({ type: 'error', message: 'At least one grade entry must remain in the scale.' });
+      return;
+    }
+
+    const savedKey = item?._savedKey || (item?._id ? String(item._id) : '');
+
+    // Unsaved draft row has no persisted key yet -> remove from UI immediately
+    if (!savedKey) {
+      if (category === 'SCHOLASTIC') {
+        setResultConfig((prev) => ({
+          ...prev,
+          gradingScale: (prev.gradingScale || []).filter((_, i) => i !== idx)
+        }));
+      } else {
+        setResultConfig((prev) => ({
+          ...prev,
+          coCurricularConfig: {
+            ...prev.coCurricularConfig,
+            gradeOptions: (prev.coCurricularConfig?.gradeOptions || []).filter((_, i) => i !== idx)
+          }
+        }));
+      }
+      return;
+    }
+
+    setGradeDeleteModal({
+      isOpen: true,
+      category,
+      targetRecordId: `${category}:${savedKey}`,
+      targetLabel: `${category === 'SCHOLASTIC' ? 'Scholastic' : 'Co-Curricular'} Grade '${item.grade || savedKey}'`,
+      gradeId: item._id || '',
+      gradeCode: item._id ? (item.grade || '') : savedKey
+    });
+  };
 
   // Fetch School Profile
   const fetchProfile = async () => {
@@ -60,7 +304,7 @@ const SchoolProfilePage = () => {
         api.get('/admin/result-config')
       ]);
       if (cfgRes.success && cfgRes.config) {
-        setResultConfig(cfgRes.config);
+        setResultConfig(tagSavedGradeKeys(cfgRes.config));
       }
       if (res.success && res.school) {
         const s = res.school;
@@ -76,10 +320,17 @@ const SchoolProfilePage = () => {
           schoolLogoUrl: s.schoolLogoUrl || '',
           status: s.status || 'ACTIVE',
           contactPersons: (s.contactPersons && s.contactPersons.length > 0)
-            ? s.contactPersons
+            ? s.contactPersons.map((cp) => {
+                const split = splitDesignationForForm(cp.designation || '');
+                return {
+                  ...cp,
+                  designation: split.designation,
+                  specifyPosition: split.specifyPosition
+                };
+              })
             : [
-                { fullName: '', email: '', mobileNumber: '', designation: '' },
-                { fullName: '', email: '', mobileNumber: '', designation: '' }
+                { fullName: '', email: '', mobileNumber: '', designation: '', specifyPosition: '' },
+                { fullName: '', email: '', mobileNumber: '', designation: '', specifyPosition: '' }
               ]
         });
       }
@@ -109,13 +360,17 @@ const SchoolProfilePage = () => {
       const updated = [...prev.contactPersons];
       updated[index] = {
         ...updated[index],
-        [field]: value
+        [field]: value,
+        ...(field === 'designation' && value !== 'Other' ? { specifyPosition: '' } : {})
       };
       return {
         ...prev,
         contactPersons: updated
       };
     });
+    if (field === 'designation' && value !== 'Other') {
+      setProfileErrors((prev) => ({ ...prev, [`cp_${index}_specifyPosition`]: '' }));
+    }
   };
 
   const handleAddContactPerson = () => {
@@ -124,14 +379,14 @@ const SchoolProfilePage = () => {
       ...prev,
       contactPersons: [
         ...prev.contactPersons,
-        { fullName: '', email: '', mobileNumber: '', designation: '' }
+        { fullName: '', email: '', mobileNumber: '', designation: '', specifyPosition: '' }
       ]
     }));
   };
 
   const handleRemoveContactPerson = (index) => {
     if (formData.contactPersons.length <= 2) {
-      alert('A school must maintain at least 2 contact persons.');
+      setFeedback({ type: 'error', message: 'A school must maintain at least 2 contact persons.' });
       return;
     }
     setFormData(prev => ({
@@ -209,89 +464,75 @@ const SchoolProfilePage = () => {
     }));
   };
 
-  // Form Submit
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setSaving(true);
-    setFeedback({ type: '', message: '' });
-
-    // Client-side validations
-    if (!formData.schoolName.trim()) {
-      setFeedback({ type: 'error', message: 'School name is required.' });
-      setSaving(false);
-      return;
-    }
+  const profileIssues = useMemo(() => {
+    const errs = {};
+    const nameRes = validateSchoolName(formData.schoolName, 'School name');
+    if (!nameRes.valid) errs.schoolName = nameRes.message;
 
     const estYear = parseInt(formData.establishedYear, 10);
     const currentYear = new Date().getFullYear();
     if (isNaN(estYear) || estYear < 1800 || estYear > currentYear) {
-      setFeedback({
-        type: 'error',
-        message: `Established year must be between 1800 and ${currentYear}.`
-      });
-      setSaving(false);
-      return;
+      errs.establishedYear = `Established year must be between 1800 and ${currentYear}.`;
     }
 
-    const phoneRegex = /^[0-9+\-\s()]{7,15}$/;
-    if (!formData.mobileNumber.trim() || !phoneRegex.test(formData.mobileNumber.trim())) {
-      setFeedback({
-        type: 'error',
-        message: 'Please enter a valid school mobile number (7-15 digits).'
-      });
-      setSaving(false);
-      return;
-    }
+    const mobRes = validateSchoolContactNumber(formData.mobileNumber, 'School contact number');
+    if (!mobRes.valid) errs.mobileNumber = mobRes.message;
 
     if (!formData.address.trim()) {
-      setFeedback({ type: 'error', message: 'School address is required.' });
-      setSaving(false);
-      return;
+      errs.address = 'School address is required.';
     }
 
     if (formData.contactPersons.length < 2 || formData.contactPersons.length > 3) {
-      setFeedback({
-        type: 'error',
-        message: 'School must have between 2 and 3 contact persons.'
+      errs.contactPersons = 'School must have between 2 and 3 contact persons.';
+    } else {
+      formData.contactPersons.forEach((cp, i) => {
+        const cn = validatePersonName(cp.fullName, `Contact Person #${i + 1} full name`);
+        if (!cn.valid) errs[`cp_${i}_fullName`] = cn.message;
+        const ce = validateEmailFormat(cp.email, `Contact Person #${i + 1} email`);
+        if (!ce.valid) errs[`cp_${i}_email`] = ce.message;
+        const cm = validateMobileNumber(cp.mobileNumber, `Contact Person #${i + 1} mobile number`);
+        if (!cm.valid) errs[`cp_${i}_mobileNumber`] = cm.message;
+        const cd = validateDesignation(cp.designation, cp.specifyPosition);
+        if (!cd.valid) {
+          if (cp.designation === 'Other') errs[`cp_${i}_specifyPosition`] = cd.message;
+          else errs[`cp_${i}_designation`] = cd.message;
+        }
       });
-      setSaving(false);
+    }
+    return errs;
+  }, [formData]);
+
+  const isProfileFormValid = Object.keys(profileIssues).length === 0;
+
+  // Form Submit
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (saving) return;
+    setFeedback({ type: '', message: '' });
+
+    if (!isProfileFormValid) {
+      setProfileErrors(profileIssues);
+      setFeedback({ type: 'error', message: Object.values(profileIssues)[0] });
       return;
     }
 
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    for (let i = 0; i < formData.contactPersons.length; i++) {
-      const cp = formData.contactPersons[i];
-      if (!cp.fullName.trim()) {
-        setFeedback({ type: 'error', message: `Contact Person #${i + 1} full name is required.` });
-        setSaving(false);
-        return;
-      }
-      if (!cp.email.trim() || !emailRegex.test(cp.email.trim())) {
-        setFeedback({ type: 'error', message: `Contact Person #${i + 1} has an invalid email.` });
-        setSaving(false);
-        return;
-      }
-      if (!cp.mobileNumber.trim() || !phoneRegex.test(cp.mobileNumber.trim())) {
-        setFeedback({ type: 'error', message: `Contact Person #${i + 1} has an invalid mobile number.` });
-        setSaving(false);
-        return;
-      }
-      if (!cp.designation.trim()) {
-        setFeedback({ type: 'error', message: `Contact Person #${i + 1} designation is required.` });
-        setSaving(false);
-        return;
-      }
-    }
-
+    setSaving(true);
     try {
       const payload = {
-        schoolName: formData.schoolName.trim(),
-        establishedYear: estYear,
-        mobileNumber: formData.mobileNumber.trim(),
+        schoolName: validateSchoolName(formData.schoolName).value,
+        establishedYear: parseInt(formData.establishedYear, 10),
+        mobileNumber: validateSchoolContactNumber(formData.mobileNumber).value,
         address: formData.address.trim(),
         websiteUrl: formData.websiteUrl.trim(),
         schoolLogoUrl: formData.schoolLogoUrl,
-        contactPersons: formData.contactPersons
+        contactPersons: formData.contactPersons.map((cp) => ({
+          _id: cp._id,
+          fullName: validatePersonName(cp.fullName).value,
+          email: validateEmailFormat(cp.email).value,
+          mobileNumber: validateMobileNumber(cp.mobileNumber).value,
+          designation: cp.designation,
+          specifyPosition: cp.designation === 'Other' ? (cp.specifyPosition || '').trim() : ''
+        }))
       };
 
       const res = await api.put('/admin/school-profile', payload);
@@ -504,10 +745,24 @@ const SchoolProfilePage = () => {
                     type="text"
                     required
                     value={formData.schoolName}
-                    onChange={(e) => handleInputChange('schoolName', e.target.value)}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      handleInputChange('schoolName', v);
+                      if (profileErrors.schoolName) {
+                        const r = validateSchoolName(v, 'School name');
+                        setProfileErrors((p) => ({ ...p, schoolName: r.valid ? '' : r.message }));
+                      }
+                    }}
+                    onBlur={(e) => {
+                      const r = validateSchoolName(e.target.value, 'School name');
+                      setProfileErrors((p) => ({ ...p, schoolName: r.valid ? '' : r.message }));
+                    }}
                     placeholder="Enter complete legal school name"
-                    className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                    className={`w-full px-3 py-2.5 border rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 ${
+                      profileErrors.schoolName ? 'border-rose-400' : 'border-slate-300'
+                    }`}
                   />
+                  <FieldError message={profileErrors.schoolName} />
                 </div>
 
                 {/* Established Year */}
@@ -523,29 +778,54 @@ const SchoolProfilePage = () => {
                       max={new Date().getFullYear()}
                       value={formData.establishedYear}
                       onChange={(e) => handleInputChange('establishedYear', e.target.value)}
+                      onBlur={(e) => {
+                        const yr = parseInt(e.target.value, 10);
+                        const cy = new Date().getFullYear();
+                        setProfileErrors((p) => ({
+                          ...p,
+                          establishedYear: isNaN(yr) || yr < 1800 || yr > cy ? `Established year must be between 1800 and ${cy}.` : ''
+                        }));
+                      }}
                       placeholder="e.g. 1995"
-                      className="w-full pl-9 pr-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                      className={`w-full pl-9 pr-3 py-2.5 border rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 ${
+                        profileErrors.establishedYear ? 'border-rose-400' : 'border-slate-300'
+                      }`}
                     />
                     <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
                   </div>
+                  <FieldError message={profileErrors.establishedYear} />
                 </div>
 
                 {/* School Mobile Number */}
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    School Phone / Mobile Number <span className="text-rose-500">*</span>
+                    School Contact Number <span className="text-rose-500">*</span>
                   </label>
                   <div className="relative">
                     <input
-                      type="text"
+                      type="tel"
                       required
                       value={formData.mobileNumber}
-                      onChange={(e) => handleInputChange('mobileNumber', e.target.value)}
-                      placeholder="+91 9876543210"
-                      className="w-full pl-9 pr-3 py-2.5 border border-slate-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        handleInputChange('mobileNumber', v);
+                        if (profileErrors.mobileNumber) {
+                          const r = validateSchoolContactNumber(v, 'School contact number');
+                          setProfileErrors((p) => ({ ...p, mobileNumber: r.valid ? '' : r.message }));
+                        }
+                      }}
+                      onBlur={(e) => {
+                        const r = validateSchoolContactNumber(e.target.value, 'School contact number');
+                        setProfileErrors((p) => ({ ...p, mobileNumber: r.valid ? '' : r.message }));
+                      }}
+                      placeholder="10-digit mobile or 11-digit STD landline (0...)"
+                      className={`w-full pl-9 pr-3 py-2.5 border rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-blue-500 ${
+                        profileErrors.mobileNumber ? 'border-rose-400' : 'border-slate-300'
+                      }`}
                     />
                     <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
                   </div>
+                  <FieldError message={profileErrors.mobileNumber} />
                 </div>
 
                 {/* Website URL */}
@@ -646,7 +926,7 @@ const SchoolProfilePage = () => {
                       )}
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       {/* Full Name */}
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-600 mb-1">
@@ -656,24 +936,86 @@ const SchoolProfilePage = () => {
                           type="text"
                           required
                           value={person.fullName}
-                          onChange={(e) => handleContactPersonChange(idx, 'fullName', e.target.value)}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            handleContactPersonChange(idx, 'fullName', v);
+                            if (profileErrors[`cp_${idx}_fullName`]) {
+                              const r = validatePersonName(v, `Contact Person #${idx + 1} full name`);
+                              setProfileErrors((p) => ({ ...p, [`cp_${idx}_fullName`]: r.valid ? '' : r.message }));
+                            }
+                          }}
+                          onBlur={(e) => {
+                            const r = validatePersonName(e.target.value, `Contact Person #${idx + 1} full name`);
+                            setProfileErrors((p) => ({ ...p, [`cp_${idx}_fullName`]: r.valid ? '' : r.message }));
+                          }}
                           placeholder="e.g. Dr. Rajesh Sharma"
-                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                          className={`w-full px-3 py-2 border rounded-lg text-xs bg-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500 ${
+                            profileErrors[`cp_${idx}_fullName`] ? 'border-rose-400' : 'border-slate-300'
+                          }`}
                         />
+                        <FieldError message={profileErrors[`cp_${idx}_fullName`]} />
+                      </div>
+
+                      {/* Designation Dropdown */}
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                          Designation <span className="text-rose-500">*</span>
+                        </label>
+                        <select
+                          required
+                          value={person.designation}
+                          onChange={(e) => handleContactPersonChange(idx, 'designation', e.target.value)}
+                          onBlur={(e) => {
+                            const r = validateDesignation(e.target.value, person.specifyPosition);
+                            setProfileErrors((p) => ({ ...p, [`cp_${idx}_designation`]: e.target.value === 'Other' || r.valid ? '' : r.message }));
+                          }}
+                          className={`w-full px-3 py-2 border rounded-lg text-xs bg-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500 cursor-pointer ${
+                            profileErrors[`cp_${idx}_designation`] ? 'border-rose-400' : 'border-slate-300'
+                          }`}
+                        >
+                          <option value="">Select Designation...</option>
+                          {ALLOWED_DESIGNATIONS.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                        <FieldError message={profileErrors[`cp_${idx}_designation`]} />
+
+                        {person.designation === 'Other' && (
+                          <div className="mt-2">
+                            <input
+                              type="text"
+                              required
+                              value={person.specifyPosition || ''}
+                              onChange={(e) => handleContactPersonChange(idx, 'specifyPosition', e.target.value)}
+                              onBlur={(e) => {
+                                const r = validateDesignation('Other', e.target.value);
+                                setProfileErrors((p) => ({ ...p, [`cp_${idx}_specifyPosition`]: r.valid ? '' : r.message }));
+                              }}
+                              placeholder="Specify position *"
+                              className={`w-full px-3 py-2 border rounded-lg text-xs bg-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500 ${
+                                profileErrors[`cp_${idx}_specifyPosition`] ? 'border-rose-400' : 'border-slate-300'
+                              }`}
+                            />
+                            <FieldError message={profileErrors[`cp_${idx}_specifyPosition`]} />
+                          </div>
+                        )}
                       </div>
 
                       {/* Email */}
                       <div>
-                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                          Email Address <span className="text-rose-500">*</span>
-                        </label>
-                        <input
-                          type="email"
-                          required
+                        <EmailVerificationField
+                          id={`school-profile-cp-email-${idx}`}
+                          label="Email Address"
                           value={person.email}
-                          onChange={(e) => handleContactPersonChange(idx, 'email', e.target.value)}
-                          placeholder="rajesh@school.edu"
-                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                          onChange={(val) => {
+                            handleContactPersonChange(idx, 'email', val);
+                            setProfileErrors((p) => ({ ...p, [`cp_${idx}_email`]: '' }));
+                          }}
+                          requireVerification={false}
+                          externalError={profileErrors[`cp_${idx}_email`]}
+                          placeholder="person@domain.com"
                         />
                       </div>
 
@@ -683,28 +1025,27 @@ const SchoolProfilePage = () => {
                           Mobile Number <span className="text-rose-500">*</span>
                         </label>
                         <input
-                          type="text"
+                          type="tel"
                           required
                           value={person.mobileNumber}
-                          onChange={(e) => handleContactPersonChange(idx, 'mobileNumber', e.target.value)}
-                          placeholder="+91 9876543210"
-                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            handleContactPersonChange(idx, 'mobileNumber', v);
+                            if (profileErrors[`cp_${idx}_mobileNumber`]) {
+                              const r = validateMobileNumber(v, `Contact Person #${idx + 1} mobile number`);
+                              setProfileErrors((p) => ({ ...p, [`cp_${idx}_mobileNumber`]: r.valid ? '' : r.message }));
+                            }
+                          }}
+                          onBlur={(e) => {
+                            const r = validateMobileNumber(e.target.value, `Contact Person #${idx + 1} mobile number`);
+                            setProfileErrors((p) => ({ ...p, [`cp_${idx}_mobileNumber`]: r.valid ? '' : r.message }));
+                          }}
+                          placeholder="10-digit mobile (6-9...)"
+                          className={`w-full px-3 py-2 border rounded-lg text-xs bg-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500 ${
+                            profileErrors[`cp_${idx}_mobileNumber`] ? 'border-rose-400' : 'border-slate-300'
+                          }`}
                         />
-                      </div>
-
-                      {/* Designation */}
-                      <div>
-                        <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                          Designation <span className="text-rose-500">*</span>
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={person.designation}
-                          onChange={(e) => handleContactPersonChange(idx, 'designation', e.target.value)}
-                          placeholder="Principal / Vice Principal"
-                          className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs bg-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                        />
+                        <FieldError message={profileErrors[`cp_${idx}_mobileNumber`]} />
                       </div>
                     </div>
                   </div>
@@ -716,8 +1057,8 @@ const SchoolProfilePage = () => {
             <div className="flex items-center justify-end space-x-3 pt-2">
               <button
                 type="submit"
-                disabled={saving || uploadingLogo}
-                className="inline-flex items-center px-6 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-semibold rounded-lg shadow-sm transition-colors focus:outline-hidden focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
+                disabled={saving || uploadingLogo || !isProfileFormValid}
+                className="inline-flex items-center px-6 py-2.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold rounded-lg shadow-sm transition-colors focus:outline-hidden focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 cursor-pointer"
               >
                 {saving ? (
                   <>
@@ -773,52 +1114,85 @@ const SchoolProfilePage = () => {
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Term Sum Divisor</label>
                 <input
-                  type="number"
-                  step="0.5"
-                  min="0.5"
-                  value={resultConfig.academicFinalRule?.termSumDivisor ?? 2}
-                  onChange={(e) =>
-                    setResultConfig((prev) => ({
-                      ...prev,
-                      academicFinalRule: { ...prev.academicFinalRule, termSumDivisor: Number(e.target.value) }
-                    }))
-                  }
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  type="text"
+                  inputMode="decimal"
+                  value={resultConfig.academicFinalRule?.termSumDivisor ?? ''}
+                  onChange={(e) => {
+                    const cleaned = sanitizeNumericText(e.target.value, { allowDecimal: true });
+                    setResultConfig((prev) => {
+                      const updated = {
+                        ...prev,
+                        academicFinalRule: { ...prev.academicFinalRule, termSumDivisor: cleaned }
+                      };
+                      if (policyErrors.termSumDivisor) {
+                        setPolicyErrors(validateResultPolicy(updated));
+                      }
+                      return updated;
+                    });
+                  }}
+                  onBlur={() => setPolicyErrors(validateResultPolicy(resultConfig))}
+                  placeholder="e.g. 2"
+                  className={`w-full px-3 py-2 border rounded-lg bg-white ${
+                    policyErrors.termSumDivisor ? 'border-rose-400' : 'border-slate-300'
+                  }`}
                 />
+                <FieldError message={policyErrors.termSumDivisor} />
               </div>
 
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Expected Terms Count</label>
                 <input
-                  type="number"
-                  min="1"
-                  max="6"
-                  value={resultConfig.academicFinalRule?.expectedExamCount ?? 3}
-                  onChange={(e) =>
-                    setResultConfig((prev) => ({
-                      ...prev,
-                      academicFinalRule: { ...prev.academicFinalRule, expectedExamCount: Number(e.target.value) }
-                    }))
-                  }
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  type="text"
+                  inputMode="numeric"
+                  value={resultConfig.academicFinalRule?.expectedExamCount ?? ''}
+                  onChange={(e) => {
+                    const cleaned = sanitizeNumericText(e.target.value, { allowDecimal: false });
+                    setResultConfig((prev) => {
+                      const updated = {
+                        ...prev,
+                        academicFinalRule: { ...prev.academicFinalRule, expectedExamCount: cleaned }
+                      };
+                      if (policyErrors.expectedExamCount) {
+                        setPolicyErrors(validateResultPolicy(updated));
+                      }
+                      return updated;
+                    });
+                  }}
+                  onBlur={() => setPolicyErrors(validateResultPolicy(resultConfig))}
+                  placeholder="Min 3 (e.g. 3)"
+                  className={`w-full px-3 py-2 border rounded-lg bg-white ${
+                    policyErrors.expectedExamCount ? 'border-rose-400' : 'border-slate-300'
+                  }`}
                 />
+                <FieldError message={policyErrors.expectedExamCount} />
               </div>
 
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Passing Percentage (%)</label>
                 <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  value={resultConfig.passingRules?.passingPercentage ?? 40}
-                  onChange={(e) =>
-                    setResultConfig((prev) => ({
-                      ...prev,
-                      passingRules: { ...prev.passingRules, passingPercentage: Number(e.target.value) }
-                    }))
-                  }
-                  className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"
+                  type="text"
+                  inputMode="decimal"
+                  value={resultConfig.passingRules?.passingPercentage ?? ''}
+                  onChange={(e) => {
+                    const cleaned = sanitizeNumericText(e.target.value, { allowDecimal: true });
+                    setResultConfig((prev) => {
+                      const updated = {
+                        ...prev,
+                        passingRules: { ...prev.passingRules, passingPercentage: cleaned }
+                      };
+                      if (policyErrors.passingPercentage) {
+                        setPolicyErrors(validateResultPolicy(updated));
+                      }
+                      return updated;
+                    });
+                  }}
+                  onBlur={() => setPolicyErrors(validateResultPolicy(resultConfig))}
+                  placeholder="0 - 100 (e.g. 40)"
+                  className={`w-full px-3 py-2 border rounded-lg bg-white ${
+                    policyErrors.passingPercentage ? 'border-rose-400' : 'border-slate-300'
+                  }`}
                 />
+                <FieldError message={policyErrors.passingPercentage} />
               </div>
 
               <div>
@@ -914,8 +1288,8 @@ const SchoolProfilePage = () => {
                         ...(prev.gradingScale || []),
                         {
                           grade: '',
-                          minPercentage: 0,
-                          maxPercentage: 0,
+                          minPercentage: '',
+                          maxPercentage: '',
                           minInclusive: true,
                           maxInclusive: false,
                           isPassing: true,
@@ -930,6 +1304,13 @@ const SchoolProfilePage = () => {
                   Add Grade Band
                 </button>
               </div>
+
+              {policyErrors.gradingScaleSummary && (
+                <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{policyErrors.gradingScaleSummary}</span>
+                </div>
+              )}
 
               <div className="overflow-x-auto border border-slate-200 rounded-xl">
                 <table className="w-full text-left border-collapse text-xs">
@@ -948,7 +1329,7 @@ const SchoolProfilePage = () => {
                   <tbody className="divide-y divide-slate-100">
                     {(resultConfig.gradingScale || []).map((band, idx) => (
                       <tr key={idx}>
-                        <td className="py-1.5 px-2">
+                        <td className="py-1.5 px-2 align-top">
                           <input
                             type="text"
                             value={band.grade || ''}
@@ -957,36 +1338,48 @@ const SchoolProfilePage = () => {
                               next[idx] = { ...next[idx], grade: e.target.value.toUpperCase() };
                               setResultConfig((prev) => ({ ...prev, gradingScale: next }));
                             }}
-                            className="w-16 px-2 py-1 border border-slate-300 rounded font-bold uppercase"
+                            onBlur={() => setPolicyErrors(validateResultPolicy(resultConfig))}
+                            className={`w-16 px-2 py-1 border rounded font-bold uppercase ${
+                              policyErrors[`band_${idx}_grade`] ? 'border-rose-400' : 'border-slate-300'
+                            }`}
                           />
+                          <FieldError message={policyErrors[`band_${idx}_grade`]} />
                         </td>
-                        <td className="py-1.5 px-2">
+                        <td className="py-1.5 px-2 align-top">
                           <input
-                            type="number"
-                            min="0"
-                            max="100"
-                            value={band.minPercentage ?? 0}
+                            type="text"
+                            inputMode="decimal"
+                            value={band.minPercentage ?? ''}
                             onChange={(e) => {
+                              const cleaned = sanitizeNumericText(e.target.value, { allowDecimal: true });
                               const next = [...(resultConfig.gradingScale || [])];
-                              next[idx] = { ...next[idx], minPercentage: Number(e.target.value) };
+                              next[idx] = { ...next[idx], minPercentage: cleaned };
                               setResultConfig((prev) => ({ ...prev, gradingScale: next }));
                             }}
-                            className="w-16 px-2 py-1 border border-slate-300 rounded"
+                            onBlur={() => setPolicyErrors(validateResultPolicy(resultConfig))}
+                            className={`w-16 px-2 py-1 border rounded ${
+                              policyErrors[`band_${idx}_min`] ? 'border-rose-400' : 'border-slate-300'
+                            }`}
                           />
+                          <FieldError message={policyErrors[`band_${idx}_min`]} />
                         </td>
-                        <td className="py-1.5 px-2">
+                        <td className="py-1.5 px-2 align-top">
                           <input
-                            type="number"
-                            min="0"
-                            max="100"
-                            value={band.maxPercentage ?? 0}
+                            type="text"
+                            inputMode="decimal"
+                            value={band.maxPercentage ?? ''}
                             onChange={(e) => {
+                              const cleaned = sanitizeNumericText(e.target.value, { allowDecimal: true });
                               const next = [...(resultConfig.gradingScale || [])];
-                              next[idx] = { ...next[idx], maxPercentage: Number(e.target.value) };
+                              next[idx] = { ...next[idx], maxPercentage: cleaned };
                               setResultConfig((prev) => ({ ...prev, gradingScale: next }));
                             }}
-                            className="w-16 px-2 py-1 border border-slate-300 rounded"
+                            onBlur={() => setPolicyErrors(validateResultPolicy(resultConfig))}
+                            className={`w-16 px-2 py-1 border rounded ${
+                              policyErrors[`band_${idx}_max`] ? 'border-rose-400' : 'border-slate-300'
+                            }`}
                           />
+                          <FieldError message={policyErrors[`band_${idx}_max`]} />
                         </td>
                         <td className="py-1.5 px-2 text-center">
                           <input
@@ -995,7 +1388,9 @@ const SchoolProfilePage = () => {
                             onChange={(e) => {
                               const next = [...(resultConfig.gradingScale || [])];
                               next[idx] = { ...next[idx], minInclusive: e.target.checked };
-                              setResultConfig((prev) => ({ ...prev, gradingScale: next }));
+                              const updated = { ...resultConfig, gradingScale: next };
+                              setResultConfig(updated);
+                              setPolicyErrors(validateResultPolicy(updated));
                             }}
                           />
                         </td>
@@ -1006,7 +1401,9 @@ const SchoolProfilePage = () => {
                             onChange={(e) => {
                               const next = [...(resultConfig.gradingScale || [])];
                               next[idx] = { ...next[idx], maxInclusive: e.target.checked };
-                              setResultConfig((prev) => ({ ...prev, gradingScale: next }));
+                              const updated = { ...resultConfig, gradingScale: next };
+                              setResultConfig(updated);
+                              setPolicyErrors(validateResultPolicy(updated));
                             }}
                           />
                         </td>
@@ -1036,14 +1433,9 @@ const SchoolProfilePage = () => {
                         <td className="py-1.5 px-2 text-right">
                           <button
                             type="button"
-                            onClick={() =>
-                              setResultConfig((prev) => ({
-                                ...prev,
-                                gradingScale: (prev.gradingScale || []).filter((_, i) => i !== idx)
-                              }))
-                            }
+                            onClick={() => handleRequestDeleteGrade('SCHOLASTIC', band, idx)}
                             className="p-1 text-rose-600 hover:bg-rose-50 rounded"
-                            title="Remove band"
+                            title="Delete grade band (requires confirmation code)"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -1116,7 +1508,7 @@ const SchoolProfilePage = () => {
                   <tbody className="divide-y divide-slate-100">
                     {(resultConfig.coCurricularConfig?.gradeOptions || []).map((opt, idx) => (
                       <tr key={idx}>
-                        <td className="py-1.5 px-3">
+                        <td className="py-1.5 px-3 align-top">
                           <input
                             type="text"
                             value={opt.grade || ''}
@@ -1128,25 +1520,33 @@ const SchoolProfilePage = () => {
                                 coCurricularConfig: { ...prev.coCurricularConfig, gradeOptions: next }
                               }));
                             }}
-                            className="w-20 px-2 py-1 border border-slate-300 rounded font-bold uppercase"
+                            onBlur={() => setPolicyErrors(validateResultPolicy(resultConfig))}
+                            className={`w-20 px-2 py-1 border rounded font-bold uppercase ${
+                              policyErrors[`co_${idx}_grade`] ? 'border-rose-400' : 'border-slate-300'
+                            }`}
                           />
+                          <FieldError message={policyErrors[`co_${idx}_grade`]} />
                         </td>
-                        <td className="py-1.5 px-3">
+                        <td className="py-1.5 px-3 align-top">
                           <input
-                            type="number"
-                            min="0"
-                            step="0.5"
-                            value={opt.points ?? 0}
+                            type="text"
+                            inputMode="decimal"
+                            value={opt.points ?? ''}
                             onChange={(e) => {
+                              const cleaned = sanitizeNumericText(e.target.value, { allowDecimal: true });
                               const next = [...(resultConfig.coCurricularConfig?.gradeOptions || [])];
-                              next[idx] = { ...next[idx], points: Number(e.target.value) };
+                              next[idx] = { ...next[idx], points: cleaned };
                               setResultConfig((prev) => ({
                                 ...prev,
                                 coCurricularConfig: { ...prev.coCurricularConfig, gradeOptions: next }
                               }));
                             }}
-                            className="w-20 px-2 py-1 border border-slate-300 rounded"
+                            onBlur={() => setPolicyErrors(validateResultPolicy(resultConfig))}
+                            className={`w-20 px-2 py-1 border rounded ${
+                              policyErrors[`co_${idx}_points`] ? 'border-rose-400' : 'border-slate-300'
+                            }`}
                           />
+                          <FieldError message={policyErrors[`co_${idx}_points`]} />
                         </td>
                         <td className="py-1.5 px-3">
                           <input
@@ -1166,17 +1566,9 @@ const SchoolProfilePage = () => {
                         <td className="py-1.5 px-3 text-right">
                           <button
                             type="button"
-                            onClick={() =>
-                              setResultConfig((prev) => ({
-                                ...prev,
-                                coCurricularConfig: {
-                                  ...prev.coCurricularConfig,
-                                  gradeOptions: (prev.coCurricularConfig?.gradeOptions || []).filter((_, i) => i !== idx)
-                                }
-                              }))
-                            }
+                            onClick={() => handleRequestDeleteGrade('CO_CURRICULAR', opt, idx)}
                             className="p-1 text-rose-600 hover:bg-rose-50 rounded"
-                            title="Remove grade option"
+                            title="Delete co-curricular grade (requires confirmation code)"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -1191,14 +1583,48 @@ const SchoolProfilePage = () => {
             <div className="flex justify-end pt-2">
               <button
                 type="button"
-                disabled={savingConfig}
+                disabled={savingConfig || Object.keys(validateResultPolicy(resultConfig)).length > 0}
                 onClick={async () => {
+                  const errs = validateResultPolicy(resultConfig);
+                  setPolicyErrors(errs);
+                  if (Object.keys(errs).length > 0) {
+                    setFeedback({
+                      type: 'error',
+                      message: errs.gradingScaleSummary || errs.termSumDivisor || errs.expectedExamCount || errs.passingPercentage || 'Please fix the highlighted policy errors before saving.'
+                    });
+                    return;
+                  }
                   setSavingConfig(true);
                   setFeedback({ type: '', message: '' });
                   try {
-                    const res = await api.put('/admin/result-config', resultConfig);
+                    const normalizedPayload = {
+                      ...resultConfig,
+                      academicFinalRule: {
+                        ...resultConfig.academicFinalRule,
+                        termSumDivisor: Number(resultConfig.academicFinalRule.termSumDivisor),
+                        expectedExamCount: parseInt(resultConfig.academicFinalRule.expectedExamCount, 10)
+                      },
+                      passingRules: {
+                        ...resultConfig.passingRules,
+                        passingPercentage: Number(resultConfig.passingRules.passingPercentage)
+                      },
+                      gradingScale: (resultConfig.gradingScale || []).map((b) => ({
+                        ...b,
+                        minPercentage: Number(b.minPercentage),
+                        maxPercentage: Number(b.maxPercentage)
+                      })),
+                      coCurricularConfig: {
+                        ...resultConfig.coCurricularConfig,
+                        gradeOptions: (resultConfig.coCurricularConfig?.gradeOptions || []).map((g) => ({
+                          ...g,
+                          points: Number(g.points)
+                        }))
+                      }
+                    };
+                    const res = await api.put('/admin/result-config', normalizedPayload);
                     if (res.success && res.config) {
-                      setResultConfig(res.config);
+                      setResultConfig(tagSavedGradeKeys(res.config));
+                      setPolicyErrors({});
                       setFeedback({ type: 'success', message: res.message });
                     }
                   } catch (err) {
@@ -1207,7 +1633,7 @@ const SchoolProfilePage = () => {
                     setSavingConfig(false);
                   }
                 }}
-                className="inline-flex items-center px-5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold rounded-lg shadow-xs"
+                className="inline-flex items-center px-5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold rounded-lg shadow-xs"
               >
                 {savingConfig ? <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" /> : <Save className="w-3.5 h-3.5 mr-1.5" />}
                 Save Result Policy
@@ -1215,6 +1641,36 @@ const SchoolProfilePage = () => {
             </div>
           </div>
         )}
+
+        <ConfirmationCodeModal
+          isOpen={gradeDeleteModal.isOpen}
+          onClose={() => setGradeDeleteModal((prev) => ({ ...prev, isOpen: false }))}
+          action="DELETE_GRADE"
+          recordType="GRADE"
+          targetRecordId={gradeDeleteModal.targetRecordId}
+          targetLabel={gradeDeleteModal.targetLabel}
+          onVerify={async (code) => {
+            const res = await api.post('/admin/result-config/grades/delete', {
+              category: gradeDeleteModal.category,
+              gradeId: gradeDeleteModal.gradeId,
+              gradeCode: gradeDeleteModal.gradeCode,
+              confirmationCode: code
+            });
+            if (res.success && res.config) {
+              const tagged = tagSavedGradeKeys(res.config);
+              setResultConfig((prev) => ({
+                ...prev,
+                version: tagged.version,
+                gradingScale: tagged.gradingScale,
+                coCurricularConfig: {
+                  ...prev?.coCurricularConfig,
+                  gradeOptions: tagged.coCurricularConfig?.gradeOptions || []
+                }
+              }));
+              setFeedback({ type: 'success', message: res.message || 'Grade deleted.' });
+            }
+          }}
+        />
       </div>
     </DashboardLayout>
   );

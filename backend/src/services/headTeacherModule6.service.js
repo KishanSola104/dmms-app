@@ -13,6 +13,7 @@ const MarksSubmissionInfo = require('../models/marksSubmissionInfo.model');
 const ExaminationResultInfo = require('../models/examinationResultInfo.model');
 const FinalAcademicResultInfo = require('../models/finalAcademicResultInfo.model');
 const NotificationInfo = require('../models/notificationInfo.model');
+const NotificationService = require('./notification.service');
 const TeacherService = require('./teacher.service');
 const AuditLogService = require('./auditLog.service');
 
@@ -521,14 +522,8 @@ class HeadTeacherModule6Service {
     const limitNum = Math.max(1, Math.min(100, parseInt(limit, 10) || 20));
     const skip = (pageNum - 1) * limitNum;
 
-    const query = {
-      schoolId,
-      $or: [
-        { targetUserRef: user._id },
-        { targetRoleCode: user.roleCode },
-        { targetRoleCode: 'ALL' }
-      ]
-    };
+    const audienceFilter = NotificationService.buildAudienceFilter(user);
+    const query = { ...audienceFilter };
     if (type && type !== 'ALL') query.type = type.toLowerCase();
     if (unreadOnly === 'true') query.isRead = false;
 
@@ -536,13 +531,8 @@ class HeadTeacherModule6Service {
       NotificationInfo.countDocuments(query),
       NotificationInfo.find(query).sort({ createdAt: -1 }).skip(skip).limit(limitNum).lean(),
       NotificationInfo.countDocuments({
-        schoolId,
-        isRead: false,
-        $or: [
-          { targetUserRef: user._id },
-          { targetRoleCode: user.roleCode },
-          { targetRoleCode: 'ALL' }
-        ]
+        ...audienceFilter,
+        isRead: false
       })
     ]);
 

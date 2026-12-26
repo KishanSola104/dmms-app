@@ -56,8 +56,19 @@ api.interceptors.response.use(
     const formattedError = new Error(message);
     formattedError.status = status;
     formattedError.code = error.response?.data?.code || null;
+    formattedError.field = error.response?.data?.field || null;
+    formattedError.fieldErrors = error.response?.data?.fieldErrors || null;
+    formattedError.retryAfterSeconds = error.response?.data?.retryAfterSeconds || null;
+    formattedError.suggestion = error.response?.data?.suggestion || null;
+    formattedError.suggestedDomain = error.response?.data?.suggestedDomain || null;
+    formattedError.isTypo = Boolean(error.response?.data?.isTypo);
     formattedError.isNetworkError = isNetworkError;
     formattedError.isBackendUnavailable = isBackendUnavailable;
+    formattedError.isProxyOrGatewayError = Boolean(
+      error.response &&
+        error.response.status >= 500 &&
+        (!error.response.data || typeof error.response.data !== 'object')
+    );
     return Promise.reject(formattedError);
   }
 );

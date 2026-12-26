@@ -1,6 +1,15 @@
 const SchoolInfo = require('../models/schoolInfo.model');
 const fs = require('fs');
 const path = require('path');
+const {
+  validateSchoolName,
+  validatePersonName,
+  validateMobileNumber,
+  validateSchoolContactNumber,
+  checkEmailDomainMx,
+  validateDesignation,
+  createValidationError
+} = require('../utils/validation');
 
 class SchoolProfileService {
   /**
@@ -73,83 +82,65 @@ class SchoolProfileService {
       schoolLogoUrl
     } = updateData;
 
-    // 1. Validate School Name
-    if (!schoolName || typeof schoolName !== 'string' || !schoolName.trim()) {
-      const err = new Error('School name is required and cannot be empty.');
-      err.statusCode = 400;
-      throw err;
-    }
+    const fieldErrors = {};
+
+    // 1. Validate School Name (must contain letters; digits allowed)
+    const sNameCheck = validateSchoolName(schoolName, 'School name');
+    if (!sNameCheck.valid) fieldErrors.schoolName = sNameCheck.message;
 
     // 2. Validate Established Year
     const currentYear = new Date().getFullYear();
     const estYearNum = parseInt(establishedYear, 10);
     if (isNaN(estYearNum) || estYearNum < 1800 || estYearNum > currentYear) {
-      const err = new Error(`Established year must be a valid year between 1800 and ${currentYear}.`);
-      err.statusCode = 400;
-      throw err;
+      fieldErrors.establishedYear = `Established year must be a valid year between 1800 and ${currentYear}.`;
     }
 
-    // 3. Validate Mobile Number
-    const phoneRegex = /^[0-9+\-\s()]{7,15}$/;
-    if (!mobileNumber || !phoneRegex.test(mobileNumber.trim())) {
-      const err = new Error('Please enter a valid school mobile number (7-15 digits).');
-      err.statusCode = 400;
-      throw err;
-    }
+    // 3. Validate School Contact Number (valid mobile OR 11-digit STD landline starting 0)
+    const sContactCheck = validateSchoolContactNumber(mobileNumber, 'School contact number');
+    if (!sContactCheck.valid) fieldErrors.mobileNumber = sContactCheck.message;
 
     // 4. Validate Address
     if (!address || typeof address !== 'string' || !address.trim()) {
-      const err = new Error('School address is required.');
-      err.statusCode = 400;
-      throw err;
+      fieldErrors.address = 'School address is required.';
     }
 
     // 5. Validate Contact Persons (Must be between 2 and 3)
+    const validatedContactPersons = [];
     if (!contactPersons || !Array.isArray(contactPersons) || contactPersons.length < 2 || contactPersons.length > 3) {
-      const err = new Error('School must have between 2 and 3 contact persons.');
-      err.statusCode = 400;
-      throw err;
+      fieldErrors.contactPersons = 'School must have between 2 and 3 contact persons.';
+    } else {
+      for (let i = 0; i < contactPersons.length; i++) {
+        const cp = contactPersons[i] || {};
+        const nameCheck = validatePersonName(cp.fullName, `Contact person #${i + 1} full name`);
+        if (!nameCheck.valid) fieldErrors[`contactPersons.${i}.fullName`] = nameCheck.message;
+
+        const emailCheck = await checkEmailDomainMx(cp.email);
+        if (!emailCheck.valid) fieldErrors[`contactPersons.${i}.email`] = emailCheck.message;
+
+        const mobCheck = validateMobileNumber(cp.mobileNumber, `Contact person #${i + 1} mobile number`);
+        if (!mobCheck.valid) fieldErrors[`contactPersons.${i}.mobileNumber`] = mobCheck.message;
+
+        const desigCheck = validateDesignation(cp.designation, cp.specifyPosition);
+        if (!desigCheck.valid) fieldErrors[`contactPersons.${i}.designation`] = desigCheck.message;
+
+        validatedContactPersons.push({
+          _id: cp._id,
+          fullName: nameCheck.value,
+          email: emailCheck.value,
+          mobileNumber: mobCheck.value,
+          designation: desigCheck.value
+        });
+      }
     }
 
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    const validatedContactPersons = [];
-
-    for (let i = 0; i < contactPersons.length; i++) {
-      const cp = contactPersons[i];
-      if (!cp.fullName || !cp.fullName.trim()) {
-        const err = new Error(`Contact person #${i + 1} full name is required.`);
-        err.statusCode = 400;
-        throw err;
-      }
-      if (!cp.email || !emailRegex.test(cp.email.trim())) {
-        const err = new Error(`Contact person #${i + 1} has an invalid email address.`);
-        err.statusCode = 400;
-        throw err;
-      }
-      if (!cp.mobileNumber || !phoneRegex.test(cp.mobileNumber.trim())) {
-        const err = new Error(`Contact person #${i + 1} has an invalid mobile number.`);
-        err.statusCode = 400;
-        throw err;
-      }
-      if (!cp.designation || !cp.designation.trim()) {
-        const err = new Error(`Contact person #${i + 1} designation is required.`);
-        err.statusCode = 400;
-        throw err;
-      }
-
-      validatedContactPersons.push({
-        _id: cp._id,
-        fullName: cp.fullName.trim(),
-        email: cp.email.toLowerCase().trim(),
-        mobileNumber: cp.mobileNumber.trim(),
-        designation: cp.designation.trim()
-      });
+    if (Object.keys(fieldErrors).length > 0) {
+      throw createValidationError(Object.values(fieldErrors)[0], fieldErrors, 400);
     }
 
     // Apply allowed updates
-    school.schoolName = schoolName.trim();
+    school.schoolName = sNameCheck.value;
     school.establishedYear = estYearNum;
-    school.mobileNumber = mobileNumber.trim();
+    school.mobileNumber = sContactCheck.value;
     school.address = address.trim();
     school.websiteUrl = websiteUrl ? websiteUrl.trim() : '';
     school.contactPersons = validatedContactPersons;

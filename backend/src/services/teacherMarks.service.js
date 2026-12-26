@@ -12,11 +12,18 @@ const MarksSubmissionInfo = require('../models/marksSubmissionInfo.model');
 const MarksEntryInfo = require('../models/marksEntryInfo.model');
 const MarksAuditLogInfo = require('../models/marksAuditLogInfo.model');
 const NotificationInfo = require('../models/notificationInfo.model');
+const ExaminationResultInfo = require('../models/examinationResultInfo.model');
+const FinalAcademicResultInfo = require('../models/finalAcademicResultInfo.model');
 const UserInfo = require('../models/userInfo.model');
 const TeacherAccessService = require('./teacherAccess.service');
 const TeacherService = require('./teacher.service');
 const SchoolResultConfigService = require('./schoolResultConfig.service');
 const AuditLogService = require('./auditLog.service');
+const {
+  LOCKED_SECTION_RESULT_STATUSES,
+  getWorkflowStatusLabel,
+  buildWorkflowEvent
+} = require('../utils/marksheetWorkflow');
 
 class TeacherMarksService {
   /**
@@ -85,9 +92,10 @@ class TeacherMarksService {
   }
 
   /**
-   * Helper: Resolve Class Teacher & Section Teacher UserInfo accounts for notifications
+   * Helper: Resolve Step 2 Section Teacher UserInfo account(s) for notifications
+   * (falls back to Class Teacher only when sectionTeacherRef is unset).
    */
-  static async findClassTeacherUsers(schoolId, classId, sectionId) {
+  static async findSectionTeacherUsers(schoolId, classId, sectionId) {
     const sId = schoolId.toUpperCase();
     const [cls, sec] = await Promise.all([
       ClassInfo.findOne({ _id: classId, schoolId: sId }).lean(),
@@ -106,7 +114,59 @@ class TeacherMarksService {
       schoolId: sId,
       employeeRef: { $in: Array.from(empIds) },
       status: 'ACTIVE'
+    })
+      .populate('employeeRef', 'fullName')
+      .lean();
+  }
+
+  /**
+   * Helper: Resolve Step 3 Class Teacher UserInfo account(s) for notifications
+   */
+  static async findClassTeacherUsers(schoolId, classId, sectionId = null) {
+    const sId = schoolId.toUpperCase();
+    const cls = await ClassInfo.findOne({ _id: classId, schoolId: sId }).lean();
+    if (!cls?.classTeacherRef) return [];
+
+    return UserInfo.find({
+      schoolId: sId,
+      employeeRef: cls.classTeacherRef,
+      status: 'ACTIVE'
+    })
+      .populate('employeeRef', 'fullName')
+      .lean();
+  }
+
+  /**
+   * Check whether downstream section/class results are already submitted forward past Step 2.
+   */
+  static async isSubmissionBlockedByDownstreamResult({
+    schoolId,
+    academicYearRef,
+    examinationRef,
+    classRef,
+    sectionRef,
+    entryType
+  }) {
+    const sId = schoolId.toUpperCase();
+    if (entryType === 'EXAM_ACADEMIC' || entryType === 'CO_CURRICULAR_TERM') {
+      const lockedExamRes = await ExaminationResultInfo.findOne({
+        schoolId: sId,
+        academicYearRef,
+        examinationRef,
+        classRef,
+        sectionRef,
+        status: { $in: LOCKED_SECTION_RESULT_STATUSES }
+      }).lean();
+      if (lockedExamRes) return true;
+    }
+    const lockedFinalRes = await FinalAcademicResultInfo.findOne({
+      schoolId: sId,
+      academicYearRef,
+      classRef,
+      sectionRef,
+      status: { $in: LOCKED_SECTION_RESULT_STATUSES }
     }).lean();
+    return Boolean(lockedFinalRes);
   }
 
   /**
@@ -537,7 +597,15 @@ class TeacherMarksService {
     });
 
     const subStatus = submission ? submission.status : 'DRAFT';
-    const isLocked = Boolean(submission?.isLocked);
+    const workflowLocked = ['SUBMITTED', 'VERIFIED'].includes(subStatus);
+    const isLocked = Boolean(submission?.isLocked) || workflowLocked;
+    const effectiveLockReason = submission?.isLocked
+      ? (submission.lockReason || 'Locked by Head Teacher or Administrator')
+      : workflowLocked
+      ? (subStatus === 'VERIFIED'
+          ? 'Verified by Section Teacher and locked.'
+          : 'Submitted to Section Teacher and locked against edits.')
+      : '';
 
     const passingPercentage = config?.passingRules?.passingPercentage ?? 40;
     const passingMarks = Math.ceil((totalMaximumMarks * passingPercentage) / 100);
@@ -573,19 +641,23 @@ class TeacherMarksService {
         ? {
             _id: submission._id,
             status: submission.status,
-            isLocked: Boolean(submission.isLocked),
+            statusLabel: getWorkflowStatusLabel(submission.status),
+            isLocked,
+            workflowLocked,
             lockedAt: submission.lockedAt || null,
             lockedByRole: submission.lockedByRole || null,
-            lockReason: submission.lockReason || '',
+            lockReason: effectiveLockReason,
             submittedAt: submission.submittedAt,
             updatedAfterSubmissionAt: submission.updatedAfterSubmissionAt || null,
             verifiedAt: submission.verifiedAt,
             returnedAt: submission.returnedAt,
             returnReason: submission.returnReason,
-            requestedAt: submission.requestedAt
+            requestedAt: submission.requestedAt,
+            workflowHistory: submission.workflowHistory || []
           }
-        : { status: 'DRAFT', isLocked: false, lockReason: '', returnReason: '' },
+        : { status: 'DRAFT', statusLabel: getWorkflowStatusLabel('DRAFT'), isLocked: false, workflowLocked: false, lockReason: '', returnReason: '', workflowHistory: [] },
       isLocked,
+      workflowLocked,
       students
     };
   }
@@ -627,9 +699,17 @@ class TeacherMarksService {
       entryType
     });
 
+    if (sheet.workflowLocked) {
+      const err = new Error(
+        'Submitted marks are locked. To edit marks, ask the Section Teacher to send this submission back for correction.'
+      );
+      err.statusCode = 403;
+      throw err;
+    }
+
     if (sheet.isLocked) {
       const err = new Error(
-        `Marks entry is locked${sheet.submission?.lockReason ? ` (${sheet.submission.lockReason})` : ''}. You cannot save or update marks until it is reopened by the Head Teacher or Administrator.`
+        `Marks entry is locked${sheet.submission?.lockReason ? ` (${sheet.submission.lockReason})` : ''}. You cannot save or update marks until it is unlocked.`
       );
       err.statusCode = 403;
       throw err;
@@ -722,11 +802,12 @@ class TeacherMarksService {
         for (const cfgComp of sheet.components) {
           let rawVal = inputCompMap.get(cfgComp.componentName.toLowerCase());
           if (isAbsent) {
+            // Record Absent separately from numeric 0 (marksObtained: null + isAbsent: true)
             rowComps.push({
               componentRef: cfgComp.componentRef,
               componentName: cfgComp.componentName,
               maximumMarks: cfgComp.maximumMarks,
-              marksObtained: 0
+              marksObtained: null
             });
           } else if (rawVal === undefined || rawVal === null || rawVal === '') {
             allCompsEntered = false;
@@ -778,7 +859,7 @@ class TeacherMarksService {
           enrollmentRef: stu.enrollmentId,
           componentMarks: rowComps,
           totalMaximumMarks: sheet.totalMaximumMarks,
-          totalMarksObtained: isAbsent ? 0 : (allCompsEntered ? rowTotal : null),
+          totalMarksObtained: isAbsent ? null : (allCompsEntered ? rowTotal : null),
           grade: null,
           gradePoint: null,
           isAbsent,
@@ -813,7 +894,15 @@ class TeacherMarksService {
       throw err;
     }
 
-    // Track previous values for audit log when updating submitted/verified/returned marks
+    if (submission && ['SUBMITTED', 'VERIFIED'].includes(submission.status)) {
+      const err = new Error(
+        'Submitted marks are locked. To make changes, ask the Section Teacher to send this sheet back for correction.'
+      );
+      err.statusCode = 403;
+      throw err;
+    }
+
+    // Track previous values for audit log when updating returned/draft marks
     let changeDiffs = [];
     if (submission) {
       const prevEntries = await MarksEntryInfo.find({ submissionRef: submission._id }).lean();
@@ -835,6 +924,19 @@ class TeacherMarksService {
     }
 
     const now = new Date();
+    const submitEvent =
+      cleanAction === 'SUBMIT'
+        ? buildWorkflowEvent({
+            step: 1,
+            action: isResubmission ? 'MARKS_RESUBMITTED' : 'MARKS_SUBMITTED',
+            fromStatus: prevStatus,
+            toStatus: 'SUBMITTED',
+            user,
+            assignmentRole: 'Subject Teacher',
+            at: now
+          })
+        : null;
+
     if (!submission) {
       submission = new MarksSubmissionInfo({
         schoolRef,
@@ -850,7 +952,8 @@ class TeacherMarksService {
         enteredCount,
         lastEnteredBy: userRef,
         submittedBy: cleanAction === 'SUBMIT' ? userRef : null,
-        submittedAt: cleanAction === 'SUBMIT' ? now : null
+        submittedAt: cleanAction === 'SUBMIT' ? now : null,
+        workflowHistory: submitEvent ? [submitEvent] : []
       });
     } else {
       submission.status = nextStatus;
@@ -858,7 +961,6 @@ class TeacherMarksService {
       submission.enteredCount = enteredCount;
       submission.lastEnteredBy = userRef;
       if (isUpdateAfterSubmission) {
-        // Require Class Teacher re-verification whenever already-submitted/verified marks are modified
         submission.verifiedBy = null;
         submission.verifiedAt = null;
         submission.updatedAfterSubmissionAt = now;
@@ -866,9 +968,11 @@ class TeacherMarksService {
       if (cleanAction === 'SUBMIT') {
         submission.submittedBy = userRef;
         submission.submittedAt = now;
+        submission.returnReason = '';
         if (isResubmission) {
           submission.resubmittedAt = now;
         }
+        submission.workflowHistory = [...(submission.workflowHistory || []), submitEvent];
       }
     }
     await submission.save();
@@ -939,20 +1043,17 @@ class TeacherMarksService {
     });
 
     if (cleanAction === 'SUBMIT') {
-      const ctUsers = await this.findClassTeacherUsers(schoolId, classId, sectionId);
+      const secTeachers = await this.findSectionTeacherUsers(schoolId, classId, sectionId);
       const teacherName = user.employeeRef?.fullName || user.fullName || user.userId;
-      for (const ct of ctUsers) {
-        if (ct._id.toString() === userRef.toString()) continue;
+      for (const st of secTeachers) {
         await this.notifyUser({
           schoolRef,
           schoolId,
-          targetUser: ct,
+          targetUser: st,
           title: isResubmission
-            ? 'Marks Resubmitted for Verification'
-            : isUpdateAfterSubmission
-            ? 'Submitted Marks Updated — Re-Verification Needed'
-            : 'Marks Submitted for Verification',
-          message: `${teacherName} ${isResubmission ? 'resubmitted' : (isUpdateAfterSubmission ? 'updated submitted' : 'submitted')} ${label} for ${sheet.assignment.className} - ${sheet.assignment.sectionName}.`,
+            ? 'Marks Resubmitted to Section Teacher'
+            : 'Marks Submitted to Section Teacher',
+          message: `${teacherName} ${isResubmission ? 'resubmitted' : 'submitted'} ${label} for ${sheet.assignment.className} - ${sheet.assignment.sectionName}. Next step: Section Teacher verification.`,
           type: 'info'
         });
       }
@@ -965,10 +1066,8 @@ class TeacherMarksService {
       message:
         cleanAction === 'SUBMIT'
           ? (isResubmission
-              ? 'Corrected marks resubmitted for verification.'
-              : isUpdateAfterSubmission
-              ? 'Submitted marks updated successfully. Class Teacher has been notified for review.'
-              : 'Marks submitted for verification. Marks remain editable until locked by Head Teacher or Admin.')
+              ? 'Corrected marks resubmitted to Section Teacher and locked against edits.'
+              : 'Marks submitted to Section Teacher. Submitted marks are locked unless sent back for correction.')
           : 'Draft marks saved successfully.'
     };
   }
@@ -1206,10 +1305,10 @@ class TeacherMarksService {
     const employeeRef = user.employeeRef?._id || user.employeeRef;
 
     const { selectedYear, academicYears } = await TeacherService.resolveAcademicYear(schoolId, academicYearId);
-    const ctSections = await TeacherService.getClassTeacherAssignmentsList(schoolId, employeeRef);
+    const ctSections = await TeacherService.getSectionTeacherSectionsList(schoolId, employeeRef);
 
     if (ctSections.length === 0) {
-      const err = new Error('Access denied. Only assigned Class Teachers can access Marks Verification.');
+      const err = new Error('Access denied. Only assigned Section Teachers can access Subject Marks Verification.');
       err.statusCode = 403;
       throw err;
     }
@@ -1276,7 +1375,7 @@ class TeacherMarksService {
       };
     }
 
-    const [examSubjects, classSubjects, teacherAssignments, enrolledCount, submissions, config] = await Promise.all([
+    const [examSubjects, classSubjects, teacherAssignments, enrolledCount, submissions, sectionExamResults, sectionFinalResults, config] = await Promise.all([
       ExaminationSubjectInfo.find({
         schoolId,
         examinationRef: targetExam._id,
@@ -1312,8 +1411,35 @@ class TeacherMarksService {
         sectionRef: targetSec._id,
         $or: [{ examinationRef: targetExam._id }, { examinationRef: null }]
       }).lean(),
+      ExaminationResultInfo.find({
+        schoolId,
+        academicYearRef: ayId,
+        examinationRef: targetExam._id,
+        classRef: targetSec.classRef,
+        sectionRef: targetSec._id
+      })
+        .select('status')
+        .lean(),
+      FinalAcademicResultInfo.find({
+        schoolId,
+        academicYearRef: ayId,
+        classRef: targetSec.classRef,
+        sectionRef: targetSec._id
+      })
+        .select('status')
+        .lean(),
       SchoolResultConfigService.getOrCreateConfig(schoolId)
     ]);
+
+    const termSectionLocked = sectionExamResults.some(r => LOCKED_SECTION_RESULT_STATUSES.includes(r.status));
+    const finalSectionLocked = sectionFinalResults.some(r => LOCKED_SECTION_RESULT_STATUSES.includes(r.status));
+    const sectionTeacherDisplay = targetSec.sectionTeacherName || 'Assigned Section Teacher';
+
+    const getPendingWith = (status, teacherName) => {
+      if (status === 'VERIFIED') return 'Verified (Ready for Marksheet)';
+      if (status === 'SUBMITTED') return `Section Teacher: ${sectionTeacherDisplay}`;
+      return `Subject Teacher: ${teacherName || 'Unassigned (ask Admin to assign)'}`;
+    };
 
     const assignBySubject = new Map();
     teacherAssignments.forEach(a => assignBySubject.set(a.subjectRef.toString(), a));
@@ -1339,9 +1465,12 @@ class TeacherMarksService {
       }
       const assign = assignBySubject.get(es.subjectRef.toString());
       const status = sub ? sub.status : 'NOT_SUBMITTED';
+      const pendingWith = getPendingWith(status, assign?.teacherName);
 
       if (status !== 'VERIFIED') {
-        pendingItems.push(`${es.subjectName} (${es.subjectType === 'CO_CURRICULAR' ? 'Co-curricular Grade' : 'Exam Marks'}) — ${status}`);
+        pendingItems.push(
+          `${es.subjectName} (${es.subjectType === 'CO_CURRICULAR' ? 'Co-curricular Grade' : 'Exam Marks'}) — ${getWorkflowStatusLabel(status)} — Pending with ${pendingWith}`
+        );
       }
 
       items.push({
@@ -1362,18 +1491,23 @@ class TeacherMarksService {
         marksSubmitted: sub?.enteredCount ?? 0,
         pendingMarks: Math.max(0, (sub?.totalStudents ?? enrolledCount) - (sub?.enteredCount ?? 0)),
         submissionStatus: status,
+        statusLabel: getWorkflowStatusLabel(status),
+        pendingWith,
+        isDownstreamLocked: termSectionLocked || finalSectionLocked,
         verificationStatus: status === 'VERIFIED' ? 'VERIFIED' : status === 'RETURNED' ? 'RETURNED' : 'PENDING',
         returnReason: sub?.returnReason || '',
-        submittedAt: sub?.submittedAt || null
+        submittedAt: sub?.submittedAt || null,
+        workflowHistory: sub?.workflowHistory || []
       });
     }
 
-    // 2. Also surface Extra Components configured on ClassSubjectInfo so Class Teacher can verify them!
+    // 2. Also surface Extra Components configured on ClassSubjectInfo so Section Teacher can verify them!
     const extraClassSubjects = classSubjects.filter(cs => cs.hasAdditionalComponents && cs.additionalComponents?.length > 0);
     for (const cs of extraClassSubjects) {
       const sub = subMap.get(`NULL_${cs.subjectRef.toString()}_EXTRA_COMPONENT`);
       const assign = assignBySubject.get(cs.subjectRef.toString());
       const status = sub ? sub.status : 'NOT_SUBMITTED';
+      const pendingWith = getPendingWith(status, assign?.teacherName);
 
       items.push({
         submissionId: sub?._id || null,
@@ -1393,9 +1527,13 @@ class TeacherMarksService {
         marksSubmitted: sub?.enteredCount ?? 0,
         pendingMarks: Math.max(0, (sub?.totalStudents ?? enrolledCount) - (sub?.enteredCount ?? 0)),
         submissionStatus: status,
+        statusLabel: getWorkflowStatusLabel(status),
+        pendingWith,
+        isDownstreamLocked: finalSectionLocked,
         verificationStatus: status === 'VERIFIED' ? 'VERIFIED' : status === 'RETURNED' ? 'RETURNED' : 'PENDING',
         returnReason: sub?.returnReason || '',
-        submittedAt: sub?.submittedAt || null
+        submittedAt: sub?.submittedAt || null,
+        workflowHistory: sub?.workflowHistory || []
       });
     }
 
@@ -1408,6 +1546,7 @@ class TeacherMarksService {
         const status = sub
           ? (sub.status === 'DRAFT' && sub.requestedAt && sub.enteredCount === 0 ? 'REQUESTED' : sub.status)
           : 'NOT_REQUESTED';
+        const pendingWith = getPendingWith(sub?.status || 'NOT_SUBMITTED', assign?.teacherName);
         items.push({
           submissionId: sub?._id || null,
           examinationId: null,
@@ -1426,9 +1565,13 @@ class TeacherMarksService {
           marksSubmitted: sub?.enteredCount ?? 0,
           pendingMarks: Math.max(0, (sub?.totalStudents ?? enrolledCount) - (sub?.enteredCount ?? 0)),
           submissionStatus: status,
+          statusLabel: getWorkflowStatusLabel(status),
+          pendingWith,
+          isDownstreamLocked: finalSectionLocked,
           verificationStatus: status === 'VERIFIED' ? 'VERIFIED' : status === 'RETURNED' ? 'RETURNED' : 'PENDING',
           returnReason: sub?.returnReason || '',
-          submittedAt: sub?.submittedAt || null
+          submittedAt: sub?.submittedAt || null,
+          workflowHistory: sub?.workflowHistory || []
         });
       }
     }
@@ -1439,6 +1582,7 @@ class TeacherMarksService {
       selectedAcademicYear: selectedYear,
       availableAcademicYears: academicYears,
       classTeacherSections: ctSections,
+      sectionTeacherSections: ctSections,
       selectedSection: targetSec,
       examinations: relevantExams,
       selectedExamination: targetExam,
@@ -1472,28 +1616,57 @@ class TeacherMarksService {
       throw err;
     }
 
-    const isCT = await TeacherAccessService.isClassTeacherForSection({
+    const isSecT = await TeacherAccessService.isSectionTeacherForSection({
       schoolId,
       employeeRef,
       classId: submission.classRef._id,
       sectionId: submission.sectionRef._id
     });
-    if (!isCT) {
-      const err = new Error('Access denied. Only the assigned Class Teacher can verify submissions for this class/section.');
+    if (!isSecT) {
+      const err = new Error('Access denied. Only the assigned Section Teacher can verify submissions for this class and section.');
+      err.statusCode = 403;
+      throw err;
+    }
+
+    const blockedDownstream = await this.isSubmissionBlockedByDownstreamResult({
+      schoolId,
+      academicYearRef: submission.academicYearRef,
+      examinationRef: submission.examinationRef?._id || submission.examinationRef,
+      classRef: submission.classRef._id,
+      sectionRef: submission.sectionRef._id,
+      entryType: submission.entryType
+    });
+    if (blockedDownstream) {
+      const err = new Error(
+        'This section marksheet has already been submitted forward. It must be sent back to the Section Teacher before modifying subject verification.'
+      );
       err.statusCode = 403;
       throw err;
     }
 
     if (submission.status !== 'SUBMITTED') {
-      const err = new Error(`Only 'SUBMITTED' marks can be verified (current status: ${submission.status}).`);
+      const err = new Error(`Only 'SUBMITTED' marks can be verified (current status: ${getWorkflowStatusLabel(submission.status)}).`);
       err.statusCode = 400;
       throw err;
     }
 
+    const now = new Date();
     submission.status = 'VERIFIED';
     submission.verifiedBy = user._id;
-    submission.verifiedAt = new Date();
+    submission.verifiedAt = now;
     submission.returnReason = '';
+    submission.workflowHistory = [
+      ...(submission.workflowHistory || []),
+      buildWorkflowEvent({
+        step: 2,
+        action: 'MARKS_VERIFIED',
+        fromStatus: 'SUBMITTED',
+        toStatus: 'VERIFIED',
+        user,
+        assignmentRole: 'Section Teacher',
+        at: now
+      })
+    ];
     await submission.save();
 
     const label = submission.examinationRef
@@ -1510,7 +1683,7 @@ class TeacherMarksService {
       subjectRef: submission.subjectRef._id,
       submissionRef: submission._id,
       action: 'MARKS_VERIFIED',
-      details: `Verified ${label} for ${submission.classRef.className} - ${submission.sectionRef.sectionName}`,
+      details: `Section Teacher verified ${label} for ${submission.classRef.className} - ${submission.sectionRef.sectionName}`,
       user
     });
 
@@ -1520,21 +1693,21 @@ class TeacherMarksService {
         schoolRef,
         schoolId,
         targetUser: stUser,
-        title: 'Marks Verified by Class Teacher',
-        message: `Your submission for ${label} (${submission.classRef.className} - ${submission.sectionRef.sectionName}) has been verified.`,
+        title: 'Marks Verified by Section Teacher',
+        message: `Your submission for ${label} (${submission.classRef.className} - ${submission.sectionRef.sectionName}) has been verified by the Section Teacher.`,
         type: 'success'
       });
     }
 
     return {
       success: true,
-      message: 'Submission verified successfully.',
+      message: 'Subject submission verified by Section Teacher.',
       submission: submission.toObject()
     };
   }
 
   /**
-   * 8. Class Teacher: Return Submission for Correction (Mandatory Reason)
+   * 8. Section Teacher: Send Back Submission 1 Level to Subject Teacher (Mandatory Reason)
    */
   static async returnSubmissionForCorrection({ user, submissionId, reason }) {
     const schoolId = user.schoolId.toUpperCase();
@@ -1543,7 +1716,7 @@ class TeacherMarksService {
 
     const cleanReason = typeof reason === 'string' ? reason.trim() : '';
     if (!cleanReason) {
-      const err = new Error('A mandatory correction reason is required when returning marks.');
+      const err = new Error('A mandatory correction reason is required when sending marks back.');
       err.statusCode = 400;
       throw err;
     }
@@ -1560,28 +1733,63 @@ class TeacherMarksService {
       throw err;
     }
 
-    const isCT = await TeacherAccessService.isClassTeacherForSection({
+    const isSecT = await TeacherAccessService.isSectionTeacherForSection({
       schoolId,
       employeeRef,
       classId: submission.classRef._id,
       sectionId: submission.sectionRef._id
     });
-    if (!isCT) {
-      const err = new Error('Access denied. Only the assigned Class Teacher can return submissions for this class/section.');
+    if (!isSecT) {
+      const err = new Error('Access denied. Only the assigned Section Teacher can send back submissions for this class and section.');
       err.statusCode = 403;
       throw err;
     }
 
-    if (submission.status !== 'SUBMITTED') {
-      const err = new Error(`Only 'SUBMITTED' marks can be returned for correction (current status: ${submission.status}).`);
+    const blockedDownstream = await this.isSubmissionBlockedByDownstreamResult({
+      schoolId,
+      academicYearRef: submission.academicYearRef,
+      examinationRef: submission.examinationRef?._id || submission.examinationRef,
+      classRef: submission.classRef._id,
+      sectionRef: submission.sectionRef._id,
+      entryType: submission.entryType
+    });
+    if (blockedDownstream) {
+      const err = new Error(
+        'This section marksheet is submitted forward. Ask the Class Teacher to send the section back to Section Teacher first.'
+      );
+      err.statusCode = 403;
+      throw err;
+    }
+
+    if (!['SUBMITTED', 'VERIFIED'].includes(submission.status)) {
+      const err = new Error(
+        `Only submitted or verified marks can be sent back for correction (current status: ${getWorkflowStatusLabel(submission.status)}).`
+      );
       err.statusCode = 400;
       throw err;
     }
 
+    const prevStatus = submission.status;
+    const now = new Date();
     submission.status = 'RETURNED';
+    submission.verifiedBy = null;
+    submission.verifiedAt = null;
     submission.returnedBy = user._id;
-    submission.returnedAt = new Date();
+    submission.returnedAt = now;
     submission.returnReason = cleanReason;
+    submission.workflowHistory = [
+      ...(submission.workflowHistory || []),
+      buildWorkflowEvent({
+        step: 2,
+        action: 'RETURNED_TO_SUBJECT_TEACHER',
+        fromStatus: prevStatus,
+        toStatus: 'RETURNED',
+        user,
+        assignmentRole: 'Section Teacher',
+        reason: cleanReason,
+        at: now
+      })
+    ];
     await submission.save();
 
     const label = submission.examinationRef
@@ -1598,7 +1806,7 @@ class TeacherMarksService {
       subjectRef: submission.subjectRef._id,
       submissionRef: submission._id,
       action: 'MARKS_RETURNED',
-      details: `Returned ${label} for correction. Reason: ${cleanReason}`,
+      details: `Section Teacher sent back ${label} to Subject Teacher. Reason: ${cleanReason}`,
       user
     });
 
@@ -1619,21 +1827,21 @@ class TeacherMarksService {
         schoolRef,
         schoolId,
         targetUser: stUser,
-        title: 'Marks Returned for Correction',
-        message: `${label} (${submission.classRef.className} - ${submission.sectionRef.sectionName}) was returned by the Class Teacher. Reason: ${cleanReason}`,
+        title: 'Marks Sent Back by Section Teacher',
+        message: `${label} (${submission.classRef.className} - ${submission.sectionRef.sectionName}) was sent back by the Section Teacher. Reason: ${cleanReason}`,
         type: 'warning'
       });
     }
 
     return {
       success: true,
-      message: 'Submission returned to subject teacher for correction.',
+      message: 'Submission sent back to Subject Teacher for correction (unlocked).',
       submission: submission.toObject()
     };
   }
 
   /**
-   * 9. Class Teacher: Request Final Co-curricular Grade Submissions (Option B)
+   * 9. Section Teacher: Request Final Co-curricular Grade Submissions (Option B)
    */
   static async requestFinalCoCurricularGrades({ user, academicYearId, classId, sectionId }) {
     const schoolId = user.schoolId.toUpperCase();
@@ -1647,14 +1855,14 @@ class TeacherMarksService {
       throw err;
     }
 
-    const isCT = await TeacherAccessService.isClassTeacherForSection({
+    const isSecT = await TeacherAccessService.isSectionTeacherForSection({
       schoolId,
       employeeRef,
       classId,
       sectionId
     });
-    if (!isCT) {
-      const err = new Error('Access denied. Only the Class Teacher can request final co-curricular grade submissions.');
+    if (!isSecT) {
+      const err = new Error('Access denied. Only the assigned Section Teacher can request final co-curricular grade submissions.');
       err.statusCode = 403;
       throw err;
     }

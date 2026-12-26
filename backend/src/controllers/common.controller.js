@@ -4,7 +4,9 @@ const EmployeeInfo = require('../models/employeeInfo.model');
 const UserInfo = require('../models/userInfo.model');
 const SchoolInfo = require('../models/schoolInfo.model');
 const HeadTeacherService = require('../services/headTeacher.service');
+const TeacherService = require('../services/teacher.service');
 const OfficeResultsService = require('../services/officeResults.service');
+const NotificationService = require('../services/notification.service');
 const RestartService = require('../services/restart.service');
 
 class CommonController {
@@ -32,31 +34,31 @@ class CommonController {
   }
 
   /**
-   * Switch Active Academic Year for the school
+   * Validate Viewing Academic Year Selection (NEVER mutates school-wide active year isCurrent)
    */
   static async switchAcademicYear(req, res, next) {
     try {
-      const { yearId } = req.body;
+      const { yearId } = req.body || {};
       const schoolId = req.user.schoolId;
 
       if (!yearId) {
         return res.status(400).json({ success: false, message: 'Academic Year ID is required.' });
       }
 
-      const selectedYear = await AcademicYearInfo.findOne({ _id: yearId, schoolId });
+      const selectedYear = await AcademicYearInfo.findOne({ _id: yearId, schoolId }).lean();
       if (!selectedYear) {
         return res.status(404).json({ success: false, message: 'Academic year not found for this school.' });
       }
 
-      // Mark all other years as not current, set this one as current
-      await AcademicYearInfo.updateMany({ schoolId }, { $set: { isCurrent: false } });
-      selectedYear.isCurrent = true;
-      await selectedYear.save();
+      const currentYear = await AcademicYearInfo.findOne({ schoolId, isCurrent: true }).lean();
 
       return res.json({
         success: true,
-        message: `Active academic year switched to ${selectedYear.yearCode}.`,
-        activeYear: selectedYear
+        viewOnly: true,
+        message: `Viewing academic year ${selectedYear.yearName || selectedYear.yearCode}.`,
+        selectedYear,
+        activeYear: selectedYear,
+        schoolCurrentYear: currentYear || selectedYear
       });
     } catch (error) {
       next(error);
@@ -64,24 +66,26 @@ class CommonController {
   }
 
   /**
-   * Get Notifications for the current user/role/school
+   * Get Notifications for the current user/role/school (with accurate total unreadCount & per-user isolation)
    */
   static async getNotifications(req, res, next) {
     try {
-      const { schoolId, roleCode, _id: userRef } = req.user;
+      const audienceFilter = NotificationService.buildAudienceFilter(req.user);
+      const limitNum = Math.max(1, Math.min(100, parseInt(req.query.limit, 10) || 50));
+      const unreadOnly = String(req.query.unreadOnly || '').toLowerCase() === 'true';
 
-      const notifications = await NotificationInfo.find({
-        schoolId,
-        $or: [
-          { targetUserRef: userRef },
-          { targetRoleCode: roleCode },
-          { targetRoleCode: 'ALL' }
-        ]
-      })
-      .sort({ createdAt: -1 })
-      .limit(20);
+      const listQuery = unreadOnly ? { ...audienceFilter, isRead: false } : audienceFilter;
 
-      const unreadCount = notifications.filter(n => !n.isRead).length;
+      const [notifications, unreadCount] = await Promise.all([
+        NotificationInfo.find(listQuery)
+          .sort({ createdAt: -1 })
+          .limit(limitNum)
+          .lean(),
+        NotificationInfo.countDocuments({
+          ...audienceFilter,
+          isRead: false
+        })
+      ]);
 
       return res.json({
         success: true,
@@ -94,14 +98,15 @@ class CommonController {
   }
 
   /**
-   * Mark single notification as read
+   * Mark single notification as read (scoped to current user's audience)
    */
   static async markNotificationRead(req, res, next) {
     try {
       const { id } = req.params;
+      const audienceFilter = NotificationService.buildAudienceFilter(req.user);
       const notification = await NotificationInfo.findOne({
         _id: id,
-        schoolId: req.user.schoolId
+        ...audienceFilter
       });
 
       if (!notification) {
@@ -112,35 +117,35 @@ class CommonController {
       notification.readAt = new Date();
       await notification.save();
 
-      return res.json({ success: true, message: 'Notification marked as read.' });
+      const unreadCount = await NotificationInfo.countDocuments({
+        ...audienceFilter,
+        isRead: false
+      });
+
+      return res.json({ success: true, message: 'Notification marked as read.', unreadCount });
     } catch (error) {
       next(error);
     }
   }
 
   /**
-   * Mark all notifications as read
+   * Mark all notifications as read (scoped strictly to current user's audience)
    */
   static async markAllNotificationsRead(req, res, next) {
     try {
-      const { schoolId, roleCode, _id: userRef } = req.user;
+      const audienceFilter = NotificationService.buildAudienceFilter(req.user);
 
       await NotificationInfo.updateMany(
         {
-          schoolId,
-          isRead: false,
-          $or: [
-            { targetUserRef: userRef },
-            { targetRoleCode: roleCode },
-            { targetRoleCode: 'ALL' }
-          ]
+          ...audienceFilter,
+          isRead: false
         },
         {
           $set: { isRead: true, readAt: new Date() }
         }
       );
 
-      return res.json({ success: true, message: 'All notifications marked as read.' });
+      return res.json({ success: true, message: 'All notifications marked as read.', unreadCount: 0 });
     } catch (error) {
       next(error);
     }
@@ -157,19 +162,32 @@ class CommonController {
       // Count staff members in this school
       const totalEmployees = await EmployeeInfo.countDocuments({ schoolId });
       const totalUsers = await UserInfo.countDocuments({ schoolId });
-      const academicYears = await AcademicYearInfo.find({ schoolId });
-      const activeAcademicYear = academicYears.find(y => y.isCurrent) || academicYears[0];
+      const academicYears = await AcademicYearInfo.find({ schoolId }).lean();
+      const activeAcademicYear = academicYears.find(y => y.isCurrent) || academicYears[0] || null;
+      const requestedAyId = req.query.academicYearId;
+      const viewedAcademicYear =
+        (requestedAyId && academicYears.find(y => String(y._id) === String(requestedAyId))) ||
+        activeAcademicYear;
 
       let roleSpecificData = {};
 
       if (roleCode === 'ADMIN') {
+        const isViewingOtherYear =
+          viewedAcademicYear &&
+          activeAcademicYear &&
+          String(viewedAcademicYear._id) !== String(activeAcademicYear._id);
         roleSpecificData = {
           roleTitle: 'School Administrator Portal',
           stats: [
             { title: 'Total Registered Staff', value: totalEmployees, icon: 'Users', color: 'blue' },
             { title: 'Active User Accounts', value: totalUsers, icon: 'ShieldCheck', color: 'emerald' },
             { title: 'Contact Persons', value: school ? school.contactPersons.length : 0, icon: 'Phone', color: 'indigo' },
-            { title: 'Current Academic Year', value: activeAcademicYear ? activeAcademicYear.yearCode : 'N/A', icon: 'Calendar', color: 'amber' }
+            {
+              title: isViewingOtherYear ? 'Viewed Academic Year' : 'Active Academic Year',
+              value: viewedAcademicYear ? viewedAcademicYear.yearCode : 'N/A',
+              icon: 'Calendar',
+              color: 'amber'
+            }
           ],
           schoolProfile: {
             schoolName: school.schoolName,
@@ -189,7 +207,7 @@ class CommonController {
       } else if (roleCode === 'HEAD_TEACHER') {
         const htData = await HeadTeacherService.getDashboardStats({
           schoolId,
-          academicYearId: req.query.academicYearId || (activeAcademicYear ? activeAcademicYear._id : null)
+          academicYearId: viewedAcademicYear ? viewedAcademicYear._id : null
         });
         roleSpecificData = {
           roleTitle: 'Head Teacher Academic Portal',
@@ -204,24 +222,25 @@ class CommonController {
           ...htData
         };
       } else if (roleCode === 'TEACHER') {
+        const teacherData = await TeacherService.getDashboardData({
+          user: req.user,
+          academicYearId: viewedAcademicYear ? viewedAcademicYear._id : null
+        });
+        const cards = teacherData?.summaryCards || {};
         roleSpecificData = {
           roleTitle: 'Teacher Teaching & Assessment Portal',
           stats: [
-            { title: 'Assigned Classes', value: 3, icon: 'BookOpen', color: 'blue' },
-            { title: 'Teaching Subjects', value: 2, icon: 'Layers', color: 'emerald' },
-            { title: 'Marksheet Submissions', value: 'Ready', icon: 'CheckCircle', color: 'indigo' },
-            { title: 'Academic Term', value: activeAcademicYear ? activeAcademicYear.yearCode : 'N/A', icon: 'Calendar', color: 'amber' }
+            { title: 'Assigned Classes/Sections', value: cards.totalAssignedClassesSections ?? 0, icon: 'BookOpen', color: 'blue' },
+            { title: 'Assigned Subjects', value: cards.totalAssignedSubjects ?? 0, icon: 'Layers', color: 'emerald' },
+            { title: 'Submitted Marks', value: cards.submittedMarks ?? 0, icon: 'CheckCircle', color: 'indigo' },
+            { title: 'Academic Term', value: viewedAcademicYear ? viewedAcademicYear.yearCode : 'N/A', icon: 'Calendar', color: 'amber' }
           ],
-          teachingSchedule: [
-            { period: 'Period 1 (08:30 - 09:15 AM)', subject: 'Mathematics', classRoom: 'Class 8-A' },
-            { period: 'Period 3 (10:15 - 11:00 AM)', subject: 'Science', classRoom: 'Class 8-B' },
-            { period: 'Period 5 (01:00 - 01:45 PM)', subject: 'Computer Studies', classRoom: 'Lab 1' }
-          ]
+          ...teacherData
         };
       } else if (roleCode === 'OFFICE_STAFF') {
         const officeStats = await OfficeResultsService.getOfficeDashboard({
           user: req.user,
-          academicYearId: activeAcademicYear ? activeAcademicYear._id : null
+          academicYearId: viewedAcademicYear ? viewedAcademicYear._id : null
         });
         roleSpecificData = {
           roleTitle: 'Office & Administrative Staff Portal',
@@ -231,7 +250,8 @@ class CommonController {
 
       return res.json({
         success: true,
-        academicYear: activeAcademicYear,
+        academicYear: viewedAcademicYear,
+        activeAcademicYear,
         ...roleSpecificData
       });
     } catch (error) {

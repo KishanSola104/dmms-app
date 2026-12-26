@@ -54,7 +54,7 @@ const schoolResultConfigSchema = new mongoose.Schema({
     expectedExamCount: {
       type: Number,
       default: 3,
-      min: 1
+      min: 3
     },
     roundingMode: {
       type: String,

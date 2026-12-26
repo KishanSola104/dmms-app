@@ -3,6 +3,7 @@ const EmployeeInfo = require('../models/employeeInfo.model');
 const SchoolInfo = require('../models/schoolInfo.model');
 const PasswordService = require('../services/password.service');
 const TeacherAccessService = require('../services/teacherAccess.service');
+const { validatePersonName, validateMobileNumber } = require('../utils/validation');
 const fs = require('fs');
 const path = require('path');
 
@@ -62,18 +63,16 @@ class ProfileController {
     try {
       const { fullName, mobileNumber, address, qualification } = req.body;
 
-      if (!fullName || !mobileNumber) {
+      const nameCheck = validatePersonName(fullName, 'Full name');
+      const mobileCheck = validateMobileNumber(mobileNumber, 'Mobile number');
+      const fieldErrors = {};
+      if (!nameCheck.valid) fieldErrors.fullName = nameCheck.message;
+      if (!mobileCheck.valid) fieldErrors.mobileNumber = mobileCheck.message;
+      if (Object.keys(fieldErrors).length > 0) {
         return res.status(400).json({
           success: false,
-          message: 'Full Name and Mobile Number are required.'
-        });
-      }
-
-      const phoneRegex = /^[0-9+\-\s()]{7,15}$/;
-      if (!phoneRegex.test(mobileNumber)) {
-        return res.status(400).json({
-          success: false,
-          message: 'Please enter a valid mobile number.'
+          fieldErrors,
+          message: Object.values(fieldErrors)[0]
         });
       }
 
@@ -82,8 +81,8 @@ class ProfileController {
         return res.status(404).json({ success: false, message: 'Employee profile record not found.' });
       }
 
-      employee.fullName = fullName.trim();
-      employee.mobileNumber = mobileNumber.trim();
+      employee.fullName = nameCheck.value;
+      employee.mobileNumber = mobileCheck.value;
       if (address !== undefined) employee.address = address.trim();
       if (qualification !== undefined) employee.qualification = qualification.trim();
 

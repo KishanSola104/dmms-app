@@ -1,6 +1,11 @@
 .env
+backend/.env
+frontend/.env
+env content.txt
+backups/
 node_modules/
 logs/
 scripts/launch-dmms-hidden.vbs
+frontend/dist/
 
 

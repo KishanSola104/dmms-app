@@ -81,7 +81,8 @@ class AdminTeacherAssignmentController {
       return res.status(201).json({
         success: true,
         message: 'Teacher assigned successfully.',
-        assignment: result
+        assignment: result,
+        emailFailures: result.emailFailures || []
       });
     } catch (error) {
       next(error);
@@ -106,7 +107,8 @@ class AdminTeacherAssignmentController {
       return res.json({
         success: true,
         message: 'Teacher reassigned successfully.',
-        assignment: result
+        assignment: result,
+        emailFailures: result.emailFailures || []
       });
     } catch (error) {
       next(error);
@@ -131,7 +133,8 @@ class AdminTeacherAssignmentController {
       return res.json({
         success: true,
         message: `Teacher assignment status updated to ${result.status}.`,
-        assignment: result
+        assignment: result,
+        emailFailures: result.emailFailures || []
       });
     } catch (error) {
       next(error);
@@ -156,7 +159,50 @@ class AdminTeacherAssignmentController {
       return res.json({
         success: true,
         message: `Deallocated ${result.subjectName} from ${result.teacherName} while preserving all historical marks and results.`,
-        assignment: result
+        assignment: result,
+        emailFailures: result.emailFailures || []
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Section 6.5: Load Class Assignment Grid
+   */
+  static async getClassAssignmentGrid(req, res, next) {
+    try {
+      const { academicYearRef, classRef } = req.query;
+      const data = await SubjectTeacherAssignmentService.getClassAssignmentGrid({
+        schoolId: req.user.schoolId,
+        academicYearRef,
+        classRef
+      });
+      return res.json({ success: true, ...data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * Section 6.5: Batch Save Class Assignment Grid
+   */
+  static async saveClassAssignmentGrid(req, res, next) {
+    try {
+      const { academicYearRef, classRef, updates } = req.body || {};
+      const result = await SubjectTeacherAssignmentService.saveClassAssignmentGrid({
+        schoolId: req.user.schoolId,
+        schoolRef: req.user.schoolRef,
+        academicYearRef,
+        classRef,
+        updates,
+        actorUser: req.user
+      });
+      const { assignedCount, reassignedCount, deallocatedCount } = result.summary;
+      return res.json({
+        success: true,
+        message: `Saved teacher assignments (${assignedCount} assigned, ${reassignedCount} reassigned, ${deallocatedCount} unassigned).`,
+        ...result
       });
     } catch (error) {
       next(error);

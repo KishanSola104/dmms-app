@@ -22,6 +22,8 @@ const TeacherMyClassesPage = () => {
 
   const [academicYearFilter, setAcademicYearFilter] = useState(selectedYear?._id || '');
   const [availableYears, setAvailableYears] = useState([]);
+  const [classTeacherClasses, setClassTeacherClasses] = useState([]);
+  const [sectionTeacherSections, setSectionTeacherSections] = useState([]);
   const [classTeacherAssignments, setClassTeacherAssignments] = useState([]);
   const [subjectTeacherAssignments, setSubjectTeacherAssignments] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -48,6 +50,8 @@ const TeacherMyClassesPage = () => {
       const res = await api.get(`/teacher/my-classes${q}`);
       if (res.success) {
         setAvailableYears(res.availableAcademicYears || []);
+        setClassTeacherClasses(res.classTeacherClasses || []);
+        setSectionTeacherSections(res.sectionTeacherSections || []);
         setClassTeacherAssignments(res.classTeacherAssignments || []);
         setSubjectTeacherAssignments(res.subjectTeacherAssignments || []);
       }
@@ -196,35 +200,86 @@ const TeacherMyClassesPage = () => {
           </div>
         )}
 
-        {/* Section 1: Class Teacher Assignments */}
+        {!loading &&
+          classTeacherClasses.length === 0 &&
+          sectionTeacherSections.length === 0 &&
+          classTeacherAssignments.length === 0 &&
+          subjectTeacherAssignments.length === 0 && (
+            <div className="p-6 text-center bg-white rounded-2xl border border-slate-200 text-sm text-slate-600 font-medium shadow-2xs">
+              No classes or subjects are assigned to you yet.
+            </div>
+          )}
+
+        {/* Section 0: Assigned Classes (Class Teacher) */}
         <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs p-5 space-y-4">
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <div className="flex items-center space-x-2">
               <ShieldCheck className="w-5 h-5 text-purple-600" />
-              <h2 className="text-base font-bold text-slate-900">Class Teacher Assignments</h2>
+              <h2 className="text-base font-bold text-slate-900">Assigned Classes (Class Teacher)</h2>
             </div>
             <span className="text-xs font-semibold text-slate-500">
-              {classTeacherAssignments.length} Section{classTeacherAssignments.length === 1 ? '' : 's'}
+              {classTeacherClasses.length} Class{classTeacherClasses.length === 1 ? '' : 'es'}
             </span>
           </div>
 
           {loading ? (
-            <p className="text-xs text-slate-500 py-4 text-center">Loading class teacher assignments...</p>
-          ) : classTeacherAssignments.length === 0 ? (
+            <p className="text-xs text-slate-500 py-4 text-center">Loading assigned classes...</p>
+          ) : classTeacherClasses.length === 0 ? (
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500">
-              You are not assigned as a Class Teacher for any class/section. Class-wide verification and result generation are available only to assigned Class Teachers.
+              No classes are assigned to you as Class Teacher.
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {classTeacherAssignments.map((ct) => (
+              {classTeacherClasses.map((cls) => (
+                <div
+                  key={cls._id}
+                  className="p-4 rounded-xl border border-purple-200 bg-purple-50/40 flex flex-col justify-between space-y-2"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="px-2 py-0.5 text-[10px] font-bold uppercase rounded bg-purple-100 text-purple-800">
+                      Class Teacher
+                    </span>
+                    <span className="text-xs font-semibold text-slate-600">{cls.studentCount ?? 0} Students</span>
+                  </div>
+                  <h3 className="text-sm font-bold text-slate-900 mt-1">{cls.className}</h3>
+                  <p className="text-xs text-slate-500">
+                    Code: {cls.classCode} &bull; {cls.numberOfSections || 0} Section{cls.numberOfSections === 1 ? '' : 's'}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Section 1: Section Teacher Assignments */}
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs p-5 space-y-4">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+            <div className="flex items-center space-x-2">
+              <ShieldCheck className="w-5 h-5 text-indigo-600" />
+              <h2 className="text-base font-bold text-slate-900">Assigned Sections (Section Teacher)</h2>
+            </div>
+            <span className="text-xs font-semibold text-slate-500">
+              {sectionTeacherSections.length} Section{sectionTeacherSections.length === 1 ? '' : 's'}
+            </span>
+          </div>
+
+          {loading ? (
+            <p className="text-xs text-slate-500 py-4 text-center">Loading section teacher assignments...</p>
+          ) : sectionTeacherSections.length === 0 ? (
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500">
+              No sections are assigned to you as Section Teacher. Marks verification and section marksheet generation apply to assigned Section Teachers.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {sectionTeacherSections.map((ct) => (
                 <div
                   key={ct._id}
-                  className="p-4 rounded-xl border border-purple-200 bg-purple-50/40 flex flex-col justify-between space-y-3"
+                  className="p-4 rounded-xl border border-indigo-200 bg-indigo-50/40 flex flex-col justify-between space-y-3"
                 >
                   <div>
                     <div className="flex items-center justify-between">
-                      <span className="px-2 py-0.5 text-[10px] font-bold uppercase rounded bg-purple-100 text-purple-800">
-                        Class Teacher
+                      <span className="px-2 py-0.5 text-[10px] font-bold uppercase rounded bg-indigo-100 text-indigo-800">
+                        Section Teacher
                       </span>
                       <span className="text-xs font-semibold text-slate-600">{ct.studentCount} Students</span>
                     </div>
@@ -238,7 +293,7 @@ const TeacherMyClassesPage = () => {
                   <button
                     type="button"
                     onClick={() => handleOpenRoster(ct)}
-                    className="w-full py-1.5 text-xs font-semibold text-purple-800 bg-white hover:bg-purple-100 border border-purple-200 rounded-lg transition-colors flex items-center justify-center"
+                    className="w-full py-1.5 text-xs font-semibold text-indigo-800 bg-white hover:bg-indigo-100 border border-indigo-200 rounded-lg transition-colors flex items-center justify-center"
                   >
                     <Users className="w-3.5 h-3.5 mr-1.5" />
                     View Enrolled Students
@@ -260,7 +315,7 @@ const TeacherMyClassesPage = () => {
             columns={subjectColumns}
             data={subjectTeacherAssignments}
             loading={loading}
-            emptyMessage="No subject teacher assignments found for the selected academic year."
+            emptyMessage="No classes or subjects are assigned to you yet."
           />
         </div>
 

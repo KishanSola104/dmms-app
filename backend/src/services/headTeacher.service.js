@@ -406,7 +406,9 @@ class HeadTeacherService {
       .lean();
 
     if (!classDoc) {
-      throw new Error('Class not found for this school.');
+      const err = new Error('Class not found for this school.');
+      err.statusCode = 404;
+      throw err;
     }
 
     const sections = await SectionInfo.find({ classRef: classId, schoolId })
@@ -480,7 +482,9 @@ class HeadTeacherService {
       .lean();
 
     if (!section) {
-      throw new Error('Section not found for this school.');
+      const err = new Error('Section not found for this school.');
+      err.statusCode = 404;
+      throw err;
     }
 
     let enrollments = [];
@@ -586,7 +590,9 @@ class HeadTeacherService {
   static async getSubjectDetails({ schoolId, subjectId, academicYearId }) {
     const subject = await SubjectInfo.findOne({ _id: subjectId, schoolId }).lean();
     if (!subject) {
-      throw new Error('Subject not found for this school.');
+      const err = new Error('Subject not found for this school.');
+      err.statusCode = 404;
+      throw err;
     }
 
     const { selectedYear } = await this.resolveAcademicYear(schoolId, academicYearId);
@@ -625,7 +631,9 @@ class HeadTeacherService {
   static async getClassSubjectAllocations({ schoolId, academicYearId, classId }) {
     const { selectedYear } = await this.resolveAcademicYear(schoolId, academicYearId);
     if (!selectedYear) {
-      throw new Error('Active academic year not found.');
+      const err = new Error('Active academic year not found.');
+      err.statusCode = 404;
+      throw err;
     }
 
     const query = {
@@ -801,7 +809,9 @@ class HeadTeacherService {
       .lean();
 
     if (!user) {
-      throw new Error('Teacher account not found for this school.');
+      const err = new Error('Teacher account not found for this school.');
+      err.statusCode = 404;
+      throw err;
     }
 
     const { selectedYear } = await this.resolveAcademicYear(schoolId, academicYearId);
@@ -896,7 +906,9 @@ class HeadTeacherService {
   static async listTeacherAssignments({ schoolId, academicYearId, classId = '', sectionId = '', subjectId = '', teacherId = '', status = '', search = '', page = 1, limit = 10 }) {
     const { selectedYear } = await this.resolveAcademicYear(schoolId, academicYearId);
     if (!selectedYear) {
-      throw new Error('Active academic year not found.');
+      const err = new Error('Active academic year not found.');
+      err.statusCode = 404;
+      throw err;
     }
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
@@ -1029,7 +1041,9 @@ class HeadTeacherService {
       .lean();
 
     if (!assignment) {
-      throw new Error('Teacher assignment record not found.');
+      const err = new Error('Teacher assignment record not found.');
+      err.statusCode = 404;
+      throw err;
     }
 
     return {

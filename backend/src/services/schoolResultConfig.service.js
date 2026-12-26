@@ -1,5 +1,7 @@
 const SchoolResultConfig = require('../models/schoolResultConfig.model');
 const SchoolInfo = require('../models/schoolInfo.model');
+const ConfirmationCodeService = require('./confirmationCode.service');
+const { createValidationError } = require('../utils/validation');
 
 class SchoolResultConfigService {
   /**
@@ -28,7 +30,9 @@ class SchoolResultConfigService {
   /**
    * Admin update of result calculation & grading policy (increments version!)
    */
-  static async updateConfig(schoolId, userId, payload = {}) {
+  static async updateConfig(schoolId, userOrId, payload = {}) {
+    const adminUser = userOrId && userOrId.userId ? userOrId : null;
+    const updatedByRef = userOrId?._id || userOrId || null;
     const sId = schoolId.toUpperCase().trim();
     let config = await SchoolResultConfig.findOne({ schoolId: sId });
     if (!config) {
@@ -48,7 +52,11 @@ class SchoolResultConfigService {
       }
       if (r.termSumDivisor !== undefined) {
         const d = Number(r.termSumDivisor);
-        if (isNaN(d) || d <= 0) throw new Error('Term sum divisor must be greater than 0.');
+        if (isNaN(d) || d < 1) {
+          const err = new Error('Term sum divisor must be at least 1.');
+          err.statusCode = 400;
+          throw err;
+        }
         config.academicFinalRule.termSumDivisor = d;
       }
       if (r.includeAdditionalComponents !== undefined) {
@@ -56,7 +64,11 @@ class SchoolResultConfigService {
       }
       if (r.expectedExamCount !== undefined) {
         const c = parseInt(r.expectedExamCount, 10);
-        if (isNaN(c) || c < 1) throw new Error('Expected exam count must be at least 1.');
+        if (isNaN(c) || c < 3) {
+          const err = new Error('Expected exams count must be at least 3 so all term assessments can complete before the final marksheet.');
+          err.statusCode = 400;
+          throw err;
+        }
         config.academicFinalRule.expectedExamCount = c;
       }
       if (r.roundingMode && ['ROUND_HALF_UP', 'FLOOR', 'CEIL', 'EXACT_TWO_DECIMALS'].includes(r.roundingMode)) {
@@ -68,7 +80,11 @@ class SchoolResultConfigService {
       const p = payload.passingRules;
       if (p.passingPercentage !== undefined) {
         const pct = Number(p.passingPercentage);
-        if (isNaN(pct) || pct < 0 || pct > 100) throw new Error('Passing percentage must be between 0 and 100.');
+        if (isNaN(pct) || pct < 0 || pct > 100) {
+          const err = new Error('Passing percentage must be between 0 and 100.');
+          err.statusCode = 400;
+          throw err;
+        }
         config.passingRules.passingPercentage = pct;
       }
       if (p.requireAllAcademicSubjectsPass !== undefined) {
@@ -91,16 +107,144 @@ class SchoolResultConfigService {
       }
     }
 
-    if (Array.isArray(payload.gradingScale) && payload.gradingScale.length > 0) {
-      config.gradingScale = payload.gradingScale.map(b => ({
-        grade: String(b.grade).trim().toUpperCase(),
-        minPercentage: Number(b.minPercentage),
-        maxPercentage: Number(b.maxPercentage),
-        minInclusive: b.minInclusive !== undefined ? !!b.minInclusive : true,
-        maxInclusive: b.maxInclusive !== undefined ? !!b.maxInclusive : false,
-        isPassing: b.isPassing !== undefined ? !!b.isPassing : true,
-        description: b.description || ''
-      }));
+    // Detect if any saved Scholastic or Co-Curricular grade entry is being deleted via PUT /result-config
+    const removedGrades = [];
+    if (Array.isArray(payload.gradingScale)) {
+      const incomingIds = new Set(payload.gradingScale.filter((b) => b._id).map((b) => String(b._id)));
+      const incomingCodes = new Set(payload.gradingScale.map((b) => String(b.grade || '').trim().toUpperCase()).filter(Boolean));
+      for (const existingBand of config.gradingScale || []) {
+        const hasId = existingBand._id && incomingIds.has(String(existingBand._id));
+        const hasCode = existingBand.grade && incomingCodes.has(String(existingBand.grade).trim().toUpperCase());
+        if (!hasId && !hasCode) {
+          removedGrades.push({
+            category: 'SCHOLASTIC',
+            key: existingBand._id ? String(existingBand._id) : String(existingBand.grade).toUpperCase()
+          });
+        }
+      }
+      if (payload.gradingScale.length === 0 && (config.gradingScale || []).length > 0) {
+        throw createValidationError('At least one scholastic grade band must remain.');
+      }
+    }
+
+    if (payload.coCurricularConfig && Array.isArray(payload.coCurricularConfig.gradeOptions)) {
+      const incomingOpts = payload.coCurricularConfig.gradeOptions;
+      const incomingOptIds = new Set(incomingOpts.filter((g) => g._id).map((g) => String(g._id)));
+      const incomingOptCodes = new Set(incomingOpts.map((g) => String(g.grade || '').trim().toUpperCase()).filter(Boolean));
+      for (const existingOpt of config.coCurricularConfig?.gradeOptions || []) {
+        const hasId = existingOpt._id && incomingOptIds.has(String(existingOpt._id));
+        const hasCode = existingOpt.grade && incomingOptCodes.has(String(existingOpt.grade).trim().toUpperCase());
+        if (!hasId && !hasCode) {
+          removedGrades.push({
+            category: 'CO_CURRICULAR',
+            key: existingOpt._id ? String(existingOpt._id) : String(existingOpt.grade).toUpperCase()
+          });
+        }
+      }
+      if (incomingOpts.length === 0 && (config.coCurricularConfig?.gradeOptions || []).length > 0) {
+        throw createValidationError('At least one co-curricular grade option must remain.');
+      }
+    }
+
+    if (removedGrades.length > 0) {
+      const targetRecordId =
+        removedGrades.length === 1
+          ? `${removedGrades[0].category}:${removedGrades[0].key}`
+          : 'BULK_GRADE_DELETE';
+      await ConfirmationCodeService.verifyAndConsume({
+        adminUserId: adminUser?.userId,
+        schoolId: sId,
+        action: 'DELETE_GRADE',
+        targetRecordId,
+        code: payload.confirmationCode
+      });
+    }
+
+    if (Array.isArray(payload.gradingScale)) {
+      if (payload.gradingScale.length === 0) {
+        throw createValidationError('At least one scholastic grade band is required.');
+      }
+
+      const seenGrades = new Set();
+      const parsedBands = payload.gradingScale.map((b, idx) => {
+        const grade = String(b.grade || '').trim().toUpperCase();
+        if (!grade) {
+          throw createValidationError(`Row #${idx + 1}: Grade label is required.`);
+        }
+        if (seenGrades.has(grade)) {
+          throw createValidationError(`Duplicate scholastic grade '${grade}'. Each grade band must be unique.`);
+        }
+        seenGrades.add(grade);
+
+        const minPct = Number(b.minPercentage);
+        const maxPct = Number(b.maxPercentage);
+        if (b.minPercentage === '' || b.minPercentage === null || b.minPercentage === undefined || isNaN(minPct)) {
+          throw createValidationError(`Grade '${grade}': Minimum percentage is required.`);
+        }
+        if (b.maxPercentage === '' || b.maxPercentage === null || b.maxPercentage === undefined || isNaN(maxPct)) {
+          throw createValidationError(`Grade '${grade}': Maximum percentage is required.`);
+        }
+        if (minPct < 0 || minPct > 100 || maxPct < 0 || maxPct > 100) {
+          throw createValidationError(`Grade '${grade}': Percentages must be between 0 and 100.`);
+        }
+        const minIncl = b.minInclusive !== undefined ? !!b.minInclusive : true;
+        const maxIncl = b.maxInclusive !== undefined ? !!b.maxInclusive : false;
+        if (minPct > maxPct || (minPct === maxPct && !(minIncl && maxIncl))) {
+          throw createValidationError(`Grade '${grade}': Minimum (${minPct}%) cannot be above Maximum (${maxPct}%).`);
+        }
+
+        return {
+          ...(b._id ? { _id: b._id } : {}),
+          grade,
+          minPercentage: minPct,
+          maxPercentage: maxPct,
+          minInclusive: minIncl,
+          maxInclusive: maxIncl,
+          isPassing: b.isPassing !== undefined ? !!b.isPassing : true,
+          description: b.description || ''
+        };
+      });
+
+      const sortedBands = [...parsedBands].sort(
+        (a, b) => a.minPercentage - b.minPercentage || a.maxPercentage - b.maxPercentage
+      );
+      if (sortedBands[0].minPercentage !== 0 || !sortedBands[0].minInclusive) {
+        throw createValidationError(
+          `Grading scale must start at 0% (inclusive) without gaps. Lowest band '${sortedBands[0].grade}' starts at ${sortedBands[0].minPercentage}%.`
+        );
+      }
+      const lastBand = sortedBands[sortedBands.length - 1];
+      if (lastBand.maxPercentage !== 100 || !lastBand.maxInclusive) {
+        throw createValidationError(
+          `Grading scale must reach 100% (Max Inclusive) without gaps. Highest band '${lastBand.grade}' ends at ${lastBand.maxPercentage}%.`
+        );
+      }
+      for (let i = 0; i < sortedBands.length - 1; i++) {
+        const prev = sortedBands[i];
+        const curr = sortedBands[i + 1];
+        if (prev.maxPercentage > curr.minPercentage) {
+          throw createValidationError(
+            `Grade bands '${prev.grade}' (${prev.minPercentage}-${prev.maxPercentage}%) and '${curr.grade}' (${curr.minPercentage}-${curr.maxPercentage}%) overlap.`
+          );
+        }
+        if (prev.maxPercentage < curr.minPercentage) {
+          throw createValidationError(
+            `There is a gap between grade '${prev.grade}' (ends at ${prev.maxPercentage}%) and '${curr.grade}' (starts at ${curr.minPercentage}%).`
+          );
+        }
+        if (Boolean(prev.maxInclusive) && Boolean(curr.minInclusive)) {
+          throw createValidationError(
+            `Boundary ${curr.minPercentage}% is included in both '${prev.grade}' and '${curr.grade}'. Uncheck Max Incl. on '${prev.grade}' or Min Incl. on '${curr.grade}'.`
+          );
+        }
+        if (!prev.maxInclusive && !curr.minInclusive) {
+          throw createValidationError(
+            `Boundary ${curr.minPercentage}% is excluded from both '${prev.grade}' and '${curr.grade}'. Enable Max Incl. on '${prev.grade}' or Min Incl. on '${curr.grade}'.`
+          );
+        }
+      }
+
+      config.gradingScale = parsedBands;
     }
 
     if (payload.coCurricularConfig) {
@@ -111,12 +255,31 @@ class SchoolResultConfigService {
       if (cc.roundingRule && ['ROUND_HALF_UP', 'FLOOR', 'CEIL'].includes(cc.roundingRule)) {
         config.coCurricularConfig.roundingRule = cc.roundingRule;
       }
-      if (Array.isArray(cc.gradeOptions) && cc.gradeOptions.length > 0) {
-        config.coCurricularConfig.gradeOptions = cc.gradeOptions.map(g => ({
-          grade: String(g.grade).trim().toUpperCase(),
-          points: Number(g.points),
-          label: g.label || ''
-        }));
+      if (Array.isArray(cc.gradeOptions)) {
+        if (cc.gradeOptions.length === 0) {
+          throw createValidationError('At least one co-curricular grade option is required.');
+        }
+        const seenCo = new Set();
+        config.coCurricularConfig.gradeOptions = cc.gradeOptions.map((g, idx) => {
+          const grade = String(g.grade || '').trim().toUpperCase();
+          if (!grade) {
+            throw createValidationError(`Co-Curricular row #${idx + 1}: Grade code is required.`);
+          }
+          if (seenCo.has(grade)) {
+            throw createValidationError(`Duplicate co-curricular grade '${grade}'.`);
+          }
+          seenCo.add(grade);
+          const pts = Number(g.points);
+          if (g.points === '' || g.points === null || g.points === undefined || isNaN(pts) || pts < 0) {
+            throw createValidationError(`Co-Curricular grade '${grade}': Points must be 0 or greater.`);
+          }
+          return {
+            ...(g._id ? { _id: g._id } : {}),
+            grade,
+            points: pts,
+            label: g.label || ''
+          };
+        });
       }
     }
 
@@ -125,9 +288,65 @@ class SchoolResultConfigService {
     }
 
     config.version = (config.version || 1) + 1;
-    config.updatedByUserRef = userId || null;
+    config.updatedByUserRef = updatedByRef;
     await config.save();
     return config.toObject();
+  }
+
+  /**
+   * Delete a single Scholastic or Co-Curricular grade entry (Requires Admin Confirmation Code: DELETE_GRADE)
+   */
+  static async deleteGrade({ adminUser, schoolId, category, gradeId, gradeCode, confirmationCode }) {
+    const sId = schoolId.toUpperCase().trim();
+    const normCategory = String(category || '').trim().toUpperCase();
+    if (!['SCHOLASTIC', 'CO_CURRICULAR'].includes(normCategory)) {
+      throw createValidationError("Grade category must be 'SCHOLASTIC' or 'CO_CURRICULAR'.");
+    }
+
+    const config = await SchoolResultConfig.findOne({ schoolId: sId });
+    if (!config) {
+      throw createValidationError('Result configuration not found.', null, 404);
+    }
+
+    const list =
+      normCategory === 'SCHOLASTIC'
+        ? config.gradingScale || []
+        : config.coCurricularConfig?.gradeOptions || [];
+
+    const matchIndex = list.findIndex((item) => {
+      if (gradeId && item._id && String(item._id) === String(gradeId)) return true;
+      if (gradeCode && item.grade && String(item.grade).trim().toUpperCase() === String(gradeCode).trim().toUpperCase()) return true;
+      return false;
+    });
+
+    if (matchIndex === -1) {
+      throw createValidationError('Selected grade entry was not found.', null, 404);
+    }
+    if (list.length <= 1) {
+      throw createValidationError('At least one grade entry must remain in the grading scale.');
+    }
+
+    const targetItem = list[matchIndex];
+    const targetRecordId = `${normCategory}:${targetItem._id ? targetItem._id.toString() : String(targetItem.grade).toUpperCase()}`;
+
+    await ConfirmationCodeService.verifyAndConsume({
+      adminUserId: adminUser?.userId,
+      schoolId: sId,
+      action: 'DELETE_GRADE',
+      targetRecordId,
+      code: confirmationCode
+    });
+
+    const removedLabel = targetItem.grade || 'Grade Band';
+    list.splice(matchIndex, 1);
+    config.version = (config.version || 1) + 1;
+    config.updatedByUserRef = adminUser?._id || null;
+    await config.save();
+
+    return {
+      config: config.toObject(),
+      message: `${normCategory === 'SCHOLASTIC' ? 'Scholastic' : 'Co-Curricular'} grade '${removedLabel}' deleted (Policy Version ${config.version}).`
+    };
   }
 
   /**

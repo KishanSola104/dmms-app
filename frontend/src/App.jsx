@@ -20,6 +20,7 @@ import FirstLoginPasswordChangePage from './pages/FirstLoginPasswordChangePage';
 import DashboardPage from './pages/DashboardPage';
 import ProfilePage from './pages/ProfilePage';
 import ChangePasswordPage from './pages/ChangePasswordPage';
+import NotificationsPage from './pages/NotificationsPage';
 
 // Module 2 Admin Pages
 import UserManagementPage from './pages/admin/UserManagementPage';
@@ -48,7 +49,7 @@ import HeadTeacherClassesPage from './pages/headTeacher/HeadTeacherClassesPage';
 import HeadTeacherSubjectsPage from './pages/headTeacher/HeadTeacherSubjectsPage';
 import HeadTeacherTeachersPage from './pages/headTeacher/HeadTeacherTeachersPage';
 import HeadTeacherTeacherAssignmentsPage from './pages/headTeacher/HeadTeacherTeacherAssignmentsPage';
-import HeadTeacherPlaceholderPage from './pages/headTeacher/HeadTeacherPlaceholderPage';
+import ErrorBoundary from './components/ErrorBoundary';
 
 // Head Teacher Module 2 Pages
 import HeadTeacherStudentListPage from './pages/headTeacher/HeadTeacherStudentListPage';
@@ -68,6 +69,7 @@ import HeadTeacherSendNotificationsPage from './pages/headTeacher/HeadTeacherSen
 // Admin & Head Teacher Governance Pages
 import MarksEntryLockPage from './pages/admin/MarksEntryLockPage';
 import AuditLogPage from './pages/admin/AuditLogPage';
+import AdminResultPublishingPage from './pages/admin/AdminResultPublishingPage';
 
 // Office Staff Portal Pages
 import OfficePublishedResultsPage from './pages/office/OfficePublishedResultsPage';
@@ -85,6 +87,7 @@ import TeacherCoCurricularGradesPage from './pages/teacher/TeacherCoCurricularGr
 import TeacherMarksVerificationPage from './pages/teacher/TeacherMarksVerificationPage';
 import TeacherExaminationResultsPage from './pages/teacher/TeacherExaminationResultsPage';
 import TeacherFinalResultPage from './pages/teacher/TeacherFinalResultPage';
+import TeacherClassResultsPage from './pages/teacher/TeacherClassResultsPage';
 import TeacherResultPerformancePage from './pages/teacher/TeacherResultPerformancePage';
 
 // Common 404 & Recovery Pages
@@ -93,6 +96,7 @@ import NotFoundPage from './pages/NotFoundPage';
 
 function App() {
   return (
+    <ErrorBoundary>
     <BackendHealthProvider>
       <SchoolAuthProvider>
         <UserAuthProvider>
@@ -149,6 +153,15 @@ function App() {
                 element={
                   <ProtectedRoute>
                     <ChangePasswordPage />
+                  </ProtectedRoute>
+                }
+              />
+
+              <Route
+                path="/notifications"
+                element={
+                  <ProtectedRoute>
+                    <NotificationsPage />
                   </ProtectedRoute>
                 }
               />
@@ -292,6 +305,15 @@ function App() {
               />
 
               <Route
+                path="/admin/results"
+                element={
+                  <AdminRoute>
+                    <AdminResultPublishingPage />
+                  </AdminRoute>
+                }
+              />
+
+              <Route
                 path="/admin/marks-lock"
                 element={
                   <AdminRoute>
@@ -431,7 +453,7 @@ function App() {
               <Route
                 path="/head-teacher/result-approval"
                 element={
-                  <ProtectedRoute allowedRoles={['HEAD_TEACHER', 'ADMIN']}>
+                  <ProtectedRoute allowedRoles={['HEAD_TEACHER']}>
                     <HeadTeacherResultApprovalPage />
                   </ProtectedRoute>
                 }
@@ -585,6 +607,14 @@ function App() {
                 }
               />
               <Route
+                path="/teacher/class-results"
+                element={
+                  <ProtectedRoute requireTeacherAccess>
+                    <TeacherClassResultsPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
                 path="/teacher/result-performance"
                 element={
                   <ProtectedRoute requireTeacherAccess>
@@ -601,6 +631,7 @@ function App() {
       </UserAuthProvider>
     </SchoolAuthProvider>
     </BackendHealthProvider>
+    </ErrorBoundary>
   );
 }
 

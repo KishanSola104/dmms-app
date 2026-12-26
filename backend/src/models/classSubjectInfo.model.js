@@ -56,6 +56,16 @@ const classSubjectInfoSchema = new mongoose.Schema({
     required: true,
     enum: ['ACADEMIC', 'CO_CURRICULAR']
   },
+  maximumMarks: {
+    type: Number,
+    default: null,
+    min: [1, 'Maximum marks must be at least 1']
+  },
+  passingMarks: {
+    type: Number,
+    default: null,
+    min: [0, 'Passing marks cannot be negative']
+  },
   hasAdditionalComponents: {
     type: Boolean,
     default: false

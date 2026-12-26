@@ -29,19 +29,22 @@ class AdminClassSectionController {
 
   static async createClass(req, res, next) {
     try {
-      const { classCode, className, classTeacherId, numberOfSections } = req.body;
+      const { classCode, className, classTeacherId, numberOfSections, confirmationCode } = req.body;
       const result = await ClassSectionService.createClass({
+        user: req.user,
         schoolId: req.user.schoolId,
         schoolRef: req.user.schoolRef,
         classCode,
         className,
         classTeacherId,
-        numberOfSections
+        numberOfSections,
+        confirmationCode
       });
       return res.status(201).json({
         success: true,
         message: 'Class created successfully.',
-        class: result
+        class: result,
+        emailFailures: result.emailFailures || []
       });
     } catch (error) {
       next(error);
@@ -51,19 +54,22 @@ class AdminClassSectionController {
   static async editClass(req, res, next) {
     try {
       const { classId } = req.params;
-      const { classCode, className, classTeacherId, numberOfSections } = req.body;
+      const { classCode, className, classTeacherId, numberOfSections, confirmationCode } = req.body;
       const result = await ClassSectionService.editClass({
+        user: req.user,
         schoolId: req.user.schoolId,
         classId,
         classCode,
         className,
         classTeacherId,
-        numberOfSections
+        numberOfSections,
+        confirmationCode
       });
       return res.json({
         success: true,
         message: 'Class updated successfully.',
-        class: result
+        class: result,
+        emailFailures: result.emailFailures || []
       });
     } catch (error) {
       next(error);
@@ -73,16 +79,19 @@ class AdminClassSectionController {
   static async toggleClassStatus(req, res, next) {
     try {
       const { classId } = req.params;
-      const { status } = req.body;
+      const { status, confirmationCode } = req.body;
       const result = await ClassSectionService.toggleClassStatus({
+        user: req.user,
         schoolId: req.user.schoolId,
         classId,
-        status
+        status,
+        confirmationCode
       });
       return res.json({
         success: true,
         message: `Class status updated to ${result.status}.`,
-        class: result
+        class: result,
+        emailFailures: result.emailFailures || []
       });
     } catch (error) {
       next(error);
@@ -109,20 +118,23 @@ class AdminClassSectionController {
 
   static async createSection(req, res, next) {
     try {
-      const { classId, sectionCode, sectionName, sectionTeacherId, maxCapacity } = req.body;
+      const { classId, sectionCode, sectionName, sectionTeacherId, maxCapacity, confirmationCode } = req.body;
       const result = await ClassSectionService.createSection({
+        user: req.user,
         schoolId: req.user.schoolId,
         schoolRef: req.user.schoolRef,
         classId,
         sectionCode,
         sectionName,
         sectionTeacherId,
-        maxCapacity
+        maxCapacity,
+        confirmationCode
       });
       return res.status(201).json({
         success: true,
         message: 'Section created successfully.',
-        section: result
+        section: result,
+        emailFailures: result.emailFailures || []
       });
     } catch (error) {
       next(error);
@@ -132,20 +144,23 @@ class AdminClassSectionController {
   static async editSection(req, res, next) {
     try {
       const { sectionId } = req.params;
-      const { classId, sectionCode, sectionName, sectionTeacherId, maxCapacity } = req.body;
+      const { classId, sectionCode, sectionName, sectionTeacherId, maxCapacity, confirmationCode } = req.body;
       const result = await ClassSectionService.editSection({
+        user: req.user,
         schoolId: req.user.schoolId,
         sectionId,
         classId,
         sectionCode,
         sectionName,
         sectionTeacherId,
-        maxCapacity
+        maxCapacity,
+        confirmationCode
       });
       return res.json({
         success: true,
         message: 'Section updated successfully.',
-        section: result
+        section: result,
+        emailFailures: result.emailFailures || []
       });
     } catch (error) {
       next(error);
@@ -155,16 +170,19 @@ class AdminClassSectionController {
   static async toggleSectionStatus(req, res, next) {
     try {
       const { sectionId } = req.params;
-      const { status } = req.body;
+      const { status, confirmationCode } = req.body;
       const result = await ClassSectionService.toggleSectionStatus({
+        user: req.user,
         schoolId: req.user.schoolId,
         sectionId,
-        status
+        status,
+        confirmationCode
       });
       return res.json({
         success: true,
         message: `Section status updated to ${result.status}.`,
-        section: result
+        section: result,
+        emailFailures: result.emailFailures || []
       });
     } catch (error) {
       next(error);

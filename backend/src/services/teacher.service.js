@@ -35,9 +35,10 @@ class TeacherService {
   }
 
   /**
-   * Helper: Get all class-section combinations where the user is Class Teacher or Section Teacher
+   * Step 2 helper: Get sections where the user is the assigned Section Teacher
+   * (or Class Teacher fallback if sectionTeacherRef is unset).
    */
-  static async getClassTeacherAssignmentsList(schoolId, employeeRef) {
+  static async getSectionTeacherSectionsList(schoolId, employeeRef) {
     const sId = schoolId.toUpperCase();
     if (!employeeRef) return [];
     const empId = employeeRef._id || employeeRef;
@@ -63,6 +64,65 @@ class TeacherService {
     const sectionMap = new Map();
     for (const sec of [...directSections, ...sectionsOfDirectClasses]) {
       sectionMap.set(sec._id.toString(), sec);
+    }
+
+    return Array.from(sectionMap.values()).sort((a, b) => {
+      const clsCmp = (a.className || '').localeCompare(b.className || '');
+      if (clsCmp !== 0) return clsCmp;
+      return (a.sectionName || '').localeCompare(b.sectionName || '');
+    });
+  }
+
+  /**
+   * Step 3 helper: Get classes where the user is assigned as Class Teacher (ClassInfo.classTeacherRef)
+   * along with ALL active sections of each class.
+   */
+  static async getClassTeacherClassesList(schoolId, employeeRef) {
+    const sId = schoolId.toUpperCase();
+    if (!employeeRef) return [];
+    const empId = employeeRef._id || employeeRef;
+
+    const classes = await ClassInfo.find({ schoolId: sId, classTeacherRef: empId, status: 'ACTIVE' })
+      .sort({ classCode: 1, className: 1 })
+      .lean();
+    if (classes.length === 0) return [];
+
+    const allSections = await SectionInfo.find({
+      schoolId: sId,
+      classRef: { $in: classes.map(c => c._id) },
+      status: 'ACTIVE'
+    })
+      .sort({ sectionCode: 1, sectionName: 1 })
+      .lean();
+
+    const sectionsByClass = new Map();
+    for (const sec of allSections) {
+      const k = sec.classRef.toString();
+      if (!sectionsByClass.has(k)) sectionsByClass.set(k, []);
+      sectionsByClass.get(k).push(sec);
+    }
+
+    return classes.map(cls => ({
+      ...cls,
+      sections: sectionsByClass.get(cls._id.toString()) || []
+    }));
+  }
+
+  /**
+   * Helper: Get union of sections where the user is Section Teacher OR Class Teacher of the class (for analytics & overview).
+   */
+  static async getClassTeacherAssignmentsList(schoolId, employeeRef) {
+    const [secList, clsList] = await Promise.all([
+      this.getSectionTeacherSectionsList(schoolId, employeeRef),
+      this.getClassTeacherClassesList(schoolId, employeeRef)
+    ]);
+
+    const sectionMap = new Map();
+    for (const sec of secList) sectionMap.set(sec._id.toString(), sec);
+    for (const cls of clsList) {
+      for (const sec of cls.sections || []) {
+        sectionMap.set(sec._id.toString(), sec);
+      }
     }
 
     return Array.from(sectionMap.values()).sort((a, b) => {
@@ -516,12 +576,16 @@ class TeacherService {
     const employeeRef = user.employeeRef?._id || user.employeeRef;
 
     const { selectedYear, academicYears } = await this.resolveAcademicYear(schoolId, academicYearId);
+    const access = await TeacherAccessService.getTeacherAccessContext(user);
     const classTeacherSections = await this.getClassTeacherAssignmentsList(schoolId, employeeRef);
 
     if (!selectedYear) {
       return {
         selectedAcademicYear: null,
         availableAcademicYears: academicYears,
+        access,
+        classTeacherClasses: access.classTeacherClasses || [],
+        sectionTeacherSections: access.sectionTeacherSections || [],
         classTeacherAssignments: [],
         subjectTeacherAssignments: []
       };
@@ -542,6 +606,7 @@ class TeacherService {
 
     const allClassIds = Array.from(
       new Set([
+        ...(access.classTeacherClasses || []).map(c => c._id.toString()),
         ...classTeacherSections.map(s => s.classRef.toString()),
         ...subjectAssignments.map(a => a.classRef.toString())
       ])
@@ -625,9 +690,41 @@ class TeacherService {
       };
     });
 
+    const formattedClassTeacherClasses = (access.classTeacherClasses || []).map(cls => {
+      let totalClassStudents = 0;
+      for (const [k, cnt] of enrollmentCountMap.entries()) {
+        if (k.startsWith(`${cls._id.toString()}_`)) totalClassStudents += cnt;
+      }
+      return {
+        _id: cls._id,
+        classId: cls._id,
+        classCode: cls.classCode,
+        className: cls.className,
+        numberOfSections: cls.numberOfSections || 0,
+        studentCount: totalClassStudents,
+        assignmentType: 'CLASS_TEACHER'
+      };
+    });
+
+    const formattedSectionTeacher = (access.sectionTeacherSections || []).map(sec => ({
+      _id: sec._id,
+      classId: sec.classRef,
+      classCode: sec.classCode,
+      className: sec.className,
+      sectionId: sec._id,
+      sectionCode: sec.sectionCode,
+      sectionName: sec.sectionName,
+      assignmentType: 'SECTION_TEACHER',
+      studentCount: enrollmentCountMap.get(`${sec.classRef.toString()}_${sec._id.toString()}`) || 0,
+      maxCapacity: sec.maxCapacity
+    }));
+
     return {
       selectedAcademicYear: selectedYear,
       availableAcademicYears: academicYears,
+      access,
+      classTeacherClasses: formattedClassTeacherClasses,
+      sectionTeacherSections: formattedSectionTeacher,
       classTeacherAssignments: formattedClassTeacher,
       subjectTeacherAssignments: formattedSubjectAssignments
     };

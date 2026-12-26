@@ -35,7 +35,7 @@ const ProtectedRoute = ({ children, allowedRoles = null, requireTeacherAccess = 
   if (requireTeacherAccess) {
     const hasAccess =
       currentUser?.roleCode === 'TEACHER' ||
-      (currentUser?.roleCode === 'HEAD_TEACHER' && !!currentUser?.teachingAccess?.hasTeachingAccess);
+      currentUser?.roleCode === 'HEAD_TEACHER';
     if (!hasAccess) {
       return <Navigate to="/dashboard" replace />;
     }

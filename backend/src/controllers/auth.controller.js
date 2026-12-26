@@ -105,13 +105,6 @@ class AuthController {
         });
       }
 
-      if (isHeadTeacherSwitchingToTeacher && !teachingAccess.hasTeachingAccess) {
-        return res.status(403).json({
-          success: false,
-          message: 'Your Head Teacher account does not have active teaching or class-teacher assignments for Teacher Panel access.'
-        });
-      }
-
       if (user.status !== 'ACTIVE') {
         return res.status(403).json({
           success: false,

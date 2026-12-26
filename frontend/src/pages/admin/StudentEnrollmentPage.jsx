@@ -70,15 +70,15 @@ const StudentEnrollmentPage = () => {
   const [rollSubmitting, setRollSubmitting] = useState(false);
   const [rollError, setRollError] = useState('');
 
-  // Auto-select academic year
+  // Sync academic year with header viewing filter
   useEffect(() => {
-    if (selectedYear?._id && !academicYearId) {
+    if (selectedYear?._id) {
       setAcademicYearId(selectedYear._id);
     } else if (academicYears.length > 0 && !academicYearId) {
       const current = academicYears.find((y) => y.isCurrent) || academicYears[0];
       setAcademicYearId(current._id);
     }
-  }, [selectedYear, academicYears]);
+  }, [selectedYear?._id, academicYears]);
 
   // Load Classes
   useEffect(() => {
@@ -207,6 +207,7 @@ const StudentEnrollmentPage = () => {
   // Submit Enroll
   const handleSubmitEnroll = async (e) => {
     e.preventDefault();
+    if (enrollSubmitting) return;
     if (!selectedStudentToEnroll) {
       setEnrollError('Please select a student to enroll.');
       return;
@@ -276,6 +277,7 @@ const StudentEnrollmentPage = () => {
 
   const handleSubmitTransfer = async (e) => {
     e.preventDefault();
+    if (transferSubmitting) return;
     if (!destSectionId) {
       setTransferError('Please select a valid destination section.');
       return;
@@ -321,6 +323,7 @@ const StudentEnrollmentPage = () => {
 
   const handleSubmitRoll = async (e) => {
     e.preventDefault();
+    if (rollSubmitting) return;
     setRollSubmitting(true);
     setRollError('');
 

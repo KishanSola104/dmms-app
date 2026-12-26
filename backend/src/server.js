@@ -21,6 +21,12 @@ const officeRoutes = require('./routes/office.routes');
 const app = express();
 const PORT = Number(process.env.PORT) || 8000;
 const HOST = process.env.HOST || '0.0.0.0';
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+
+if (IS_PRODUCTION && !process.env.JWT_SECRET) {
+  console.error('[DMMS Backend] Fatal: JWT_SECRET environment variable is required in production.');
+  process.exit(1);
+}
 
 // Connect to Database
 connectDB().then(async () => {
@@ -35,16 +41,47 @@ const testEmailConnection = async () => {
 
         await transporter.verify();
 
-        console.log('Gmail SMTP connection successful!');
+        if (!IS_PRODUCTION) {
+          console.log('Gmail SMTP connection successful!');
+        }
     } catch (error) {
         console.error('Gmail SMTP connection failed:', error.message);
     }
 };
 
 testEmailConnection();
-// Middleware
+
+// Security & CORS Middleware
+const normalizeOrigin = (url) => String(url || '').trim().replace(/\/+$/, '');
+const configuredOrigins = [
+  ...(process.env.CORS_ALLOWED_ORIGINS || '').split(','),
+  process.env.FRONTEND_URL
+]
+  .map(normalizeOrigin)
+  .filter(Boolean);
+const devOrigins = IS_PRODUCTION
+  ? []
+  : ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://localhost:4173', 'http://127.0.0.1:4173'];
+const allowedOrigins = new Set([...configuredOrigins, ...devOrigins]);
+
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
 app.use(cors({
-  origin: '*',
+  origin: (origin, callback) => {
+    // Allow non-browser / same-origin server requests with no Origin header
+    if (!origin) return callback(null, true);
+    const cleanOrigin = normalizeOrigin(origin);
+    if (allowedOrigins.has(cleanOrigin)) {
+      return callback(null, true);
+    }
+    return callback(null, false);
+  },
   credentials: true
 }));
 app.use(express.json());

@@ -33,12 +33,17 @@ router.put('/examination-results/:resultId/remark', TeacherController.updateTerm
 router.post('/examination-results/submit', TeacherController.submitExaminationResults);
 router.get('/examination-results/:resultId/pdf', TeacherController.downloadTermResultPdf);
 
-// Class Teacher: Final Academic Result
+// Step 2 — Section Teacher: Final Academic Result
 router.get('/final-results', TeacherController.getFinalResultContext);
 router.post('/final-results/generate', TeacherController.generateFinalResults);
 router.put('/final-results/:finalResultId/remark', TeacherController.updateFinalRemark);
 router.post('/final-results/submit', TeacherController.submitFinalResults);
 router.get('/final-results/:finalResultId/pdf', TeacherController.downloadFinalResultPdf);
+
+// Step 3 — Class Teacher: Class-Level Section Check & Submit to Head Teacher
+router.get('/class-results', TeacherController.getClassTeacherResultsContext);
+router.post('/class-results/submit', TeacherController.submitClassResultsToHeadTeacher);
+router.post('/class-results/return', TeacherController.returnSectionFromClassTeacher);
 
 // Result & Performance Analytics
 router.get('/performance', TeacherController.getResultAndPerformance);

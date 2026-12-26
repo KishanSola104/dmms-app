@@ -3,6 +3,8 @@ import DashboardLayout from '../../components/DashboardLayout';
 import AdminDataTable from '../../components/admin/AdminDataTable';
 import AdminModal from '../../components/admin/AdminModal';
 import StatusBadge from '../../components/admin/StatusBadge';
+import WorkflowHistoryTimeline from '../../components/WorkflowHistoryTimeline';
+import ConfirmActionModal from '../../components/ConfirmActionModal';
 import { useAcademicYear } from '../../context/AcademicYearContext';
 import api from '../../services/api';
 import axios from 'axios';
@@ -11,7 +13,7 @@ import {
   Eye,
   CheckCircle2,
   RotateCcw,
-  Globe,
+  Send,
   SearchCheck,
   RefreshCw,
   AlertCircle,
@@ -37,10 +39,18 @@ const HeadTeacherResultApprovalPage = () => {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState({ type: '', message: '' });
+  const [confirmBatchModal, setConfirmBatchModal] = useState({
+    isOpen: false,
+    endpoint: '',
+    batch: null,
+    extraBody: {},
+    message: ''
+  });
 
   // Student Detail Modal
   const [activeBatch, setActiveBatch] = useState(null);
   const [batchStudents, setBatchStudents] = useState([]);
+  const [batchHistory, setBatchHistory] = useState([]);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailModalOpen, setDetailModalOpen] = useState(false);
 
@@ -107,6 +117,7 @@ const HeadTeacherResultApprovalPage = () => {
       const res = await api.get(`/head-teacher/results/details?${params.toString()}`);
       if (res.success) {
         setBatchStudents(res.results || []);
+        setBatchHistory(res.workflowHistory || batch.workflowHistory || []);
       }
     } catch (err) {
       setFeedback({ type: 'error', message: err.message || 'Failed to load student details.' });
@@ -115,8 +126,7 @@ const HeadTeacherResultApprovalPage = () => {
     }
   };
 
-  const runBatchAction = async (endpoint, batch, extraBody = {}, confirmMsg = '') => {
-    if (confirmMsg && !window.confirm(confirmMsg)) return;
+  const executeBatchAction = async (endpoint, batch, extraBody = {}) => {
     setBusy(true);
     setFeedback({ type: '', message: '' });
     try {
@@ -130,6 +140,7 @@ const HeadTeacherResultApprovalPage = () => {
       });
       if (res.success) {
         setFeedback({ type: 'success', message: res.message });
+        setConfirmBatchModal((prev) => ({ ...prev, isOpen: false }));
         await fetchBatches();
         if (detailModalOpen && activeBatch?.batchKey === batch.batchKey) {
           await handleOpenDetails(batch);
@@ -140,6 +151,20 @@ const HeadTeacherResultApprovalPage = () => {
     } finally {
       setBusy(false);
     }
+  };
+
+  const runBatchAction = async (endpoint, batch, extraBody = {}, confirmMsg = '') => {
+    if (confirmMsg) {
+      setConfirmBatchModal({
+        isOpen: true,
+        endpoint,
+        batch,
+        extraBody,
+        message: confirmMsg
+      });
+      return;
+    }
+    await executeBatchAction(endpoint, batch, extraBody);
   };
 
   const handleReturnSubmit = async (e) => {
@@ -241,12 +266,16 @@ const HeadTeacherResultApprovalPage = () => {
       render: (b) => <StatusBadge status={b.batchStatus} />
     },
     {
+      header: 'Pending With',
+      accessor: 'pendingWith',
+      render: (b) => <span className="text-xs font-medium text-slate-700">{b.pendingWith || '—'}</span>
+    },
+    {
       header: 'Actions',
       align: 'right',
       render: (b) => {
-        const canReview = b.batchStatus === 'SUBMITTED_TO_HEAD_TEACHER';
-        const canApproveOrReturn = ['SUBMITTED_TO_HEAD_TEACHER', 'UNDER_REVIEW'].includes(b.batchStatus);
-        const canPublish = b.batchStatus === 'APPROVED';
+        const canReview = ['SUBMITTED_TO_HEAD_TEACHER', 'RETURNED_TO_HEAD_TEACHER'].includes(b.batchStatus);
+        const canForwardOrReturn = ['SUBMITTED_TO_HEAD_TEACHER', 'UNDER_REVIEW', 'RETURNED_TO_HEAD_TEACHER'].includes(b.batchStatus);
 
         return (
           <div className="flex flex-wrap items-center justify-end gap-1.5">
@@ -259,7 +288,7 @@ const HeadTeacherResultApprovalPage = () => {
               Inspect
             </button>
 
-            {canReview && (
+            {canReview && b.batchStatus !== 'UNDER_REVIEW' && (
               <button
                 type="button"
                 disabled={busy}
@@ -271,23 +300,23 @@ const HeadTeacherResultApprovalPage = () => {
               </button>
             )}
 
-            {canApproveOrReturn && (
+            {canForwardOrReturn && (
               <>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() =>
                     runBatchAction(
-                      'approve',
+                      'forward',
                       b,
                       {},
-                      `Verify and approve ${b.examinationName} for ${b.className} - ${b.sectionName}?`
+                      `Verify and forward ${b.examinationName} for ${b.className} - ${b.sectionName} to the School Administrator for publishing?`
                     )
                   }
                   className="inline-flex items-center px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg disabled:opacity-50"
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
-                  Approve
+                  <Send className="w-3.5 h-3.5 mr-1" />
+                  Forward to Admin
                 </button>
                 <button
                   type="button"
@@ -300,28 +329,9 @@ const HeadTeacherResultApprovalPage = () => {
                   className="inline-flex items-center px-2.5 py-1.5 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg disabled:opacity-50"
                 >
                   <RotateCcw className="w-3.5 h-3.5 mr-1" />
-                  Return
+                  Send Back
                 </button>
               </>
-            )}
-
-            {canPublish && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() =>
-                  runBatchAction(
-                    'publish',
-                    b,
-                    {},
-                    `Officially publish ${b.examinationName} for ${b.className} - ${b.sectionName}? Once published, Office Staff will be able to access and download marksheets.`
-                  )
-                }
-                className="inline-flex items-center px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg disabled:opacity-50"
-              >
-                <Globe className="w-3.5 h-3.5 mr-1" />
-                Publish
-              </button>
             )}
           </div>
         );
@@ -335,13 +345,13 @@ const HeadTeacherResultApprovalPage = () => {
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between pb-5 border-b border-slate-200 gap-4">
           <div>
             <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider bg-purple-100 text-purple-800 rounded">
-              Head Teacher Approval &amp; Publishing
+              Step 4 • Head Teacher
             </span>
             <h1 className="text-2xl font-bold text-slate-900 tracking-tight mt-1">
-              Result Review &amp; Publish
+              Marksheet Verification &amp; Forward to Admin
             </h1>
             <p className="mt-1 text-sm text-slate-500">
-              Review results submitted by Class Teachers, return batches requiring corrections, approve verified classes, and officially publish results for Office Staff release.
+              Review marksheets submitted by Class Teachers, send batches back one level to the Class Teacher if corrections are needed, or forward verified marksheets to the School Administrator for publishing.
             </p>
           </div>
           <button
@@ -425,12 +435,14 @@ const HeadTeacherResultApprovalPage = () => {
               className="w-full px-3 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-lg"
             >
               <option value="ALL">All Statuses</option>
-              <option value="SUBMITTED_TO_HEAD_TEACHER">Submitted</option>
+              <option value="SUBMITTED_TO_HEAD_TEACHER">Submitted to Head Teacher</option>
               <option value="UNDER_REVIEW">Under Review</option>
-              <option value="RETURNED">Returned</option>
-              <option value="APPROVED">Approved</option>
+              <option value="RETURNED_TO_HEAD_TEACHER">Sent Back by Admin</option>
+              <option value="SUBMITTED_TO_ADMIN">Forwarded to Admin</option>
               <option value="PUBLISHED">Published</option>
-              <option value="GENERATED">Generated (Awaiting Submission)</option>
+              <option value="SUBMITTED_TO_CLASS_TEACHER">At Class Teacher</option>
+              <option value="RETURNED_TO_CLASS_TEACHER">Sent Back to Class Teacher</option>
+              <option value="GENERATED">At Section Teacher (Draft)</option>
             </select>
           </div>
         </div>
@@ -526,6 +538,7 @@ const HeadTeacherResultApprovalPage = () => {
                   </tbody>
                 </table>
               </div>
+              <WorkflowHistoryTimeline history={batchHistory} />
             </div>
           )}
         </AdminModal>
@@ -534,7 +547,7 @@ const HeadTeacherResultApprovalPage = () => {
         <AdminModal
           isOpen={returnModalOpen}
           onClose={() => setReturnModalOpen(false)}
-          title="Return Results for Correction"
+          title="Send Back to Class Teacher"
           subtitle={
             returnTargetBatch
               ? `${returnTargetBatch.className} - ${returnTargetBatch.sectionName} • ${returnTargetBatch.examinationName}`
@@ -569,7 +582,7 @@ const HeadTeacherResultApprovalPage = () => {
                 disabled={busy}
                 className="px-4 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg disabled:opacity-50"
               >
-                Return to Class Teacher
+                Send Back to Class Teacher
               </button>
             </div>
           </form>
@@ -622,6 +635,18 @@ const HeadTeacherResultApprovalPage = () => {
             </div>
           )}
         </AdminModal>
+
+        <ConfirmActionModal
+          isOpen={confirmBatchModal.isOpen}
+          onClose={() => setConfirmBatchModal((prev) => ({ ...prev, isOpen: false }))}
+          onConfirm={() => executeBatchAction(confirmBatchModal.endpoint, confirmBatchModal.batch, confirmBatchModal.extraBody)}
+          title="Forward Verified Marksheet to Admin"
+          message={confirmBatchModal.message}
+          details={['School Administrators will be notified to review and publish this batch.']}
+          confirmLabel="Forward to Admin"
+          tone="primary"
+          loading={busy}
+        />
       </div>
     </DashboardLayout>
   );

@@ -38,16 +38,35 @@ class AdminSubjectController {
     }
   }
 
+  static async getSubjectEditContext(req, res, next) {
+    try {
+      const { subjectId } = req.params;
+      const { academicYearRef } = req.query;
+      const data = await SubjectService.getSubjectEditContext({
+        schoolId: req.user.schoolId,
+        subjectId,
+        academicYearRef
+      });
+      return res.json({ success: true, ...data });
+    } catch (error) {
+      next(error);
+    }
+  }
+
   static async editSubject(req, res, next) {
     try {
       const { subjectId } = req.params;
-      const { subjectCode, subjectName, subjectType } = req.body;
+      const { subjectCode, subjectName, subjectType, academicYearRef, classMappings, confirmationCode } = req.body;
       const result = await SubjectService.editSubject({
+        user: req.user,
         schoolId: req.user.schoolId,
         subjectId,
         subjectCode,
         subjectName,
-        subjectType
+        subjectType,
+        academicYearRef,
+        classMappings,
+        confirmationCode
       });
       return res.json({
         success: true,
@@ -62,11 +81,13 @@ class AdminSubjectController {
   static async toggleSubjectStatus(req, res, next) {
     try {
       const { subjectId } = req.params;
-      const { status } = req.body;
+      const { status, confirmationCode } = req.body;
       const result = await SubjectService.toggleSubjectStatus({
+        user: req.user,
         schoolId: req.user.schoolId,
         subjectId,
-        status
+        status,
+        confirmationCode
       });
       return res.json({
         success: true,

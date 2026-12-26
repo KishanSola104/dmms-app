@@ -35,16 +35,18 @@ import {
   History,
   FileBarChart2,
   RefreshCw,
-  ScrollText
+  ScrollText,
+  ArrowLeftRight
 } from 'lucide-react';
 import { useUserAuth } from '../context/UserAuthContext';
 import { useSchoolAuth } from '../context/SchoolAuthContext';
 import RestartApplicationModal from './RestartApplicationModal';
+import ConfirmActionModal from './ConfirmActionModal';
 
 const Sidebar = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { currentUser, activePanel, logoutUser } = useUserAuth();
+  const { currentUser, activePanel, switchPanel, logoutUser } = useUserAuth();
   const { currentSchool, logoutSchool } = useSchoolAuth();
 
   // Expandable sections state
@@ -83,6 +85,7 @@ const Sidebar = () => {
     location.pathname.startsWith('/teacher/marks-verification') ||
     location.pathname.startsWith('/teacher/examination-results') ||
     location.pathname.startsWith('/teacher/final-result') ||
+    location.pathname.startsWith('/teacher/class-results') ||
     location.pathname.startsWith('/teacher/result-performance');
 
   const [adminSetupOpen, setAdminSetupOpen] = useState(true);
@@ -95,9 +98,9 @@ const Sidebar = () => {
   const [teacherMarksOpen, setTeacherMarksOpen] = useState(true);
   const [teacherResultsOpen, setTeacherResultsOpen] = useState(true);
   const [restartModalOpen, setRestartModalOpen] = useState(false);
+  const [switchSchoolConfirmOpen, setSwitchSchoolConfirmOpen] = useState(false);
 
-  const isDualAccessHT =
-    currentUser?.roleCode === 'HEAD_TEACHER' && !!currentUser?.teachingAccess?.hasTeachingAccess;
+  const isDualAccessHT = currentUser?.roleCode === 'HEAD_TEACHER';
   const effectivePanel = isDualAccessHT
     ? activePanel === 'TEACHER' || location.pathname.startsWith('/teacher/')
       ? 'TEACHER'
@@ -107,6 +110,8 @@ const Sidebar = () => {
     effectivePanel === 'TEACHER' &&
     (currentUser?.roleCode === 'TEACHER' || isDualAccessHT);
   const isClassTeacher = !!currentUser?.teachingAccess?.hasClassTeacherAssignments;
+  const isSectionTeacher = !!currentUser?.teachingAccess?.hasSectionTeacherAssignments;
+  const isTrueClassTeacher = !!currentUser?.teachingAccess?.hasTrueClassTeacherAssignments;
 
   // Auto-expand active branches if navigating
   useEffect(() => {
@@ -140,11 +145,14 @@ const Sidebar = () => {
   }, [location.pathname]);
 
   const handleSchoolLogout = () => {
-    if (window.confirm('Are you sure you want to change school? This will clear the current school session.')) {
-      logoutUser();
-      logoutSchool();
-      navigate('/school-login', { replace: true });
-    }
+    setSwitchSchoolConfirmOpen(true);
+  };
+
+  const confirmSchoolLogout = () => {
+    setSwitchSchoolConfirmOpen(false);
+    logoutUser();
+    logoutSchool();
+    navigate('/school-login', { replace: true });
   };
 
   const getRoleBadgeColor = (role) => {
@@ -193,6 +201,22 @@ const Sidebar = () => {
                   : 'Head Teacher Panel'
                 : currentUser?.roleName || currentUser?.roleCode}
             </span>
+            {isDualAccessHT && (
+              <button
+                type="button"
+                onClick={() => {
+                  const target = effectivePanel === 'TEACHER' ? 'HEAD_TEACHER' : 'TEACHER';
+                  switchPanel(target);
+                  navigate('/dashboard');
+                }}
+                className="mt-2 w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-white hover:bg-slate-50 text-indigo-700 border border-indigo-200 transition-colors"
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+                <span>
+                  {effectivePanel === 'TEACHER' ? 'Back to Head Teacher Panel' : 'Switch to Teacher Panel'}
+                </span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -506,7 +530,7 @@ const Sidebar = () => {
               }
             >
               <Award className="w-4 h-4 mr-3 text-purple-600" />
-              <span>Result Review &amp; Publish</span>
+              <span>Result Verification &amp; Forward</span>
             </NavLink>
             <NavLink
               to="/head-teacher/marks-lock"
@@ -705,7 +729,7 @@ const Sidebar = () => {
 
               {teacherResultsOpen && (
                 <div className="mt-1 ml-3 pl-3 border-l border-slate-300 space-y-1 animate-in fade-in duration-100">
-                  {isClassTeacher && (
+                  {isSectionTeacher && (
                     <>
                       <NavLink
                         to="/teacher/marks-verification"
@@ -718,7 +742,7 @@ const Sidebar = () => {
                         }
                       >
                         <ListChecks className="w-3.5 h-3.5 mr-2.5 text-current opacity-75" />
-                        <span>Marks Verification</span>
+                        <span>Subject Marks Verification</span>
                       </NavLink>
 
                       <NavLink
@@ -732,7 +756,7 @@ const Sidebar = () => {
                         }
                       >
                         <FileCheck2 className="w-3.5 h-3.5 mr-2.5 text-current opacity-75" />
-                        <span>Examination Results</span>
+                        <span>Section Exam Marksheets</span>
                       </NavLink>
 
                       <NavLink
@@ -746,9 +770,25 @@ const Sidebar = () => {
                         }
                       >
                         <Award className="w-3.5 h-3.5 mr-2.5 text-current opacity-75" />
-                        <span>Final Result</span>
+                        <span>Section Final Marksheet</span>
                       </NavLink>
                     </>
+                  )}
+
+                  {isTrueClassTeacher && (
+                    <NavLink
+                      to="/teacher/class-results"
+                      className={({ isActive }) =>
+                        `flex items-center px-3 py-2 text-sm font-medium rounded-lg transition-colors ${
+                          isActive
+                            ? 'bg-blue-600 text-white shadow-xs font-semibold'
+                            : 'text-slate-700 hover:text-slate-900 hover:bg-slate-200/70'
+                        }`
+                      }
+                    >
+                      <Send className="w-3.5 h-3.5 mr-2.5 text-current opacity-75" />
+                      <span>Class Marksheet Review</span>
+                    </NavLink>
                   )}
 
                   <NavLink
@@ -1192,12 +1232,25 @@ const Sidebar = () => {
           <span>Change Password</span>
         </NavLink>
 
-        {/* Admin only: Marks Entry Lock Controls & Audit Log */}
+        {/* Admin only: Marksheet Publishing, Marks Entry Lock Controls & Audit Log */}
         {currentUser?.roleCode === 'ADMIN' && (
           <div className="pt-2 space-y-1">
             <div className="px-3 pb-1 text-[11px] uppercase font-bold text-slate-600 tracking-wider">
               Governance &amp; Controls
             </div>
+            <NavLink
+              to="/admin/results"
+              className={({ isActive }) =>
+                `flex items-center px-3 py-2 text-sm font-semibold rounded-lg transition-colors ${
+                  isActive
+                    ? 'bg-blue-600 text-white shadow-sm'
+                    : 'text-slate-700 hover:text-slate-900 hover:bg-slate-200/80'
+                }`
+              }
+            >
+              <Award className="w-4 h-4 mr-3 text-emerald-600" />
+              <span>Marksheet Publishing</span>
+            </NavLink>
             <NavLink
               to="/admin/marks-lock"
               className={({ isActive }) =>
@@ -1271,6 +1324,17 @@ const Sidebar = () => {
       <RestartApplicationModal
         isOpen={restartModalOpen}
         onClose={() => setRestartModalOpen(false)}
+      />
+
+      <ConfirmActionModal
+        isOpen={switchSchoolConfirmOpen}
+        onClose={() => setSwitchSchoolConfirmOpen(false)}
+        onConfirm={confirmSchoolLogout}
+        title="Change or Exit School"
+        message="Are you sure you want to exit the current school portal session?"
+        details={['Your user session and active school context will be cleared.', 'You will be redirected to the School Login page.']}
+        confirmLabel="Yes, Exit School"
+        tone="amber"
       />
     </aside>
   );

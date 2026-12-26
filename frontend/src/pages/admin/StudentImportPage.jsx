@@ -42,13 +42,13 @@ const StudentImportPage = () => {
   const [alert, setAlert] = useState({ type: '', message: '' });
 
   useEffect(() => {
-    if (selectedYear?._id && !academicYearId) {
+    if (selectedYear?._id) {
       setAcademicYearId(selectedYear._id);
     } else if (academicYears.length > 0 && !academicYearId) {
       const current = academicYears.find((y) => y.isCurrent) || academicYears[0];
       setAcademicYearId(current._id);
     }
-  }, [selectedYear, academicYears]);
+  }, [selectedYear?._id, academicYears]);
 
   // Download Template
   const handleDownloadTemplate = async () => {
@@ -99,6 +99,7 @@ const StudentImportPage = () => {
   // Upload & Preview
   const handlePreviewUpload = async (e) => {
     e.preventDefault();
+    if (previewing) return;
     if (!selectedFile) {
       setAlert({ type: 'error', message: 'Please select an Excel file to upload.' });
       return;
@@ -138,6 +139,7 @@ const StudentImportPage = () => {
 
   // Commit Import
   const handleCommitImport = async () => {
+    if (committing) return;
     if (!previewData || previewData.validRows.length === 0) return;
 
     setCommitting(true);

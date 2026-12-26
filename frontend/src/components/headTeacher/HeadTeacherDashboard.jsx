@@ -169,8 +169,9 @@ const HeadTeacherDashboard = () => {
             <div className="flex items-center space-x-1.5 bg-black/25 px-3 py-1.5 rounded-lg border border-white/10">
               <Calendar className="w-3.5 h-3.5 text-purple-300" />
               <span>
-                Active Session:{' '}
+                Academic Session:{' '}
                 <strong>{dashboardData?.selectedAcademicYear?.yearCode || selectedYear?.yearCode || 'N/A'}</strong>
+                {(dashboardData?.selectedAcademicYear?.isCurrent ?? selectedYear?.isCurrent) ? ' (Active)' : ''}
               </span>
             </div>
             <div className="flex items-center space-x-1.5 bg-black/25 px-3 py-1.5 rounded-lg border border-white/10">
